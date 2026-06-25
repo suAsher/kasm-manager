@@ -1,0 +1,31 @@
+apiVersion: kasm.wellspiking.ai/v1alpha1
+kind: KasmClusterConfig
+metadata:
+  labels:
+    app.kubernetes.io/name: kasm-manager
+    app.kubernetes.io/managed-by: kustomize
+  name: cluster
+spec:
+  defaultStorageClass: ebs-ssd
+  defaultDiskSize: 20Gi
+  defaultResources:
+    cpuRequest: "500m"
+    cpuLimit: "2"
+    memoryRequest: "1Gi"
+    memoryLimit: "4Gi"
+  defaultShmSize: 1Gi
+  nodePortMin: 30000
+  nodePortMax: 32767
+  gpuResourceName: nvidia.com/gpu
+  limits:
+    minCPU: "100m"
+    maxCPU: "16"
+    minMemory: "256Mi"
+    maxMemory: "64Gi"
+    minDisk: "1Gi"
+    maxDisk: "1Ti"
+    maxGPU: 8
+  discoveryImagePrefixes:
+    - harbor.wellspiking.ai/hub/kasmweb/
+  managedLabels:
+    app.kubernetes.io/managed-by: kasm-manager

@@ -1,0 +1,28 @@
+apiVersion: kasm.wellspiking.ai/v1alpha1
+kind: KasmImageTemplate
+metadata:
+  labels:
+    app.kubernetes.io/name: kasm-manager
+    app.kubernetes.io/managed-by: kustomize
+  name: chromium-standard
+spec:
+  description: Standard Chromium workspace
+  image:
+    repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+    pullPolicy: IfNotPresent
+  defaultResources:
+    cpuRequest: "500m"
+    cpuLimit: "2"
+    memoryRequest: "1Gi"
+    memoryLimit: "4Gi"
+  defaultStorageSize: 20Gi
+  defaultShmSize: 1Gi
+  healthMode: Compatible
+  capabilities:
+    - chromium
+  allowOverrides:
+    resources: true
+    storage: true
+    access: true
+    env: true
+    scheduling: true

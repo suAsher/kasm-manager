@@ -1,0 +1,20 @@
+apiVersion: kasm.wellspiking.ai/v1alpha1
+kind: KasmAuditEvent
+metadata:
+  labels:
+    app.kubernetes.io/name: kasm-manager
+    app.kubernetes.io/managed-by: kustomize
+  name: workspace-created-sample
+spec:
+  actor: admin
+  timestamp: "2026-06-25T00:00:00Z"
+  action: workspace.create
+  object:
+    apiVersion: kasm.wellspiking.ai/v1alpha1
+    kind: KasmWorkspace
+    namespace: default
+    name: chromium-sample
+  requestID: sample-request
+  result: succeeded
+  summary:
+    accessType: NodePort

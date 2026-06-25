@@ -18,3 +18,19 @@ resources:
 - metrics_auth_role.yaml
 - metrics_auth_role_binding.yaml
 - metrics_reader_role.yaml
+# For each CRD, "Admin", "Editor" and "Viewer" roles are scaffolded by
+# default, aiding admins in cluster management. Those roles are
+# not used by the kasm-manager itself. You can comment the following lines
+# if you do not want those helpers be installed with your Project.
+- kasmauditevent_admin_role.yaml
+- kasmauditevent_editor_role.yaml
+- kasmauditevent_viewer_role.yaml
+- kasmclusterconfig_admin_role.yaml
+- kasmclusterconfig_editor_role.yaml
+- kasmclusterconfig_viewer_role.yaml
+- kasmimagetemplate_admin_role.yaml
+- kasmimagetemplate_editor_role.yaml
+- kasmimagetemplate_viewer_role.yaml
+- kasmworkspace_admin_role.yaml
+- kasmworkspace_editor_role.yaml
+- kasmworkspace_viewer_role.yaml

@@ -1,0 +1,176 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+import (
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+type DesiredState string
+
+const (
+	DesiredStateRunning DesiredState = "Running"
+	DesiredStateStopped DesiredState = "Stopped"
+)
+
+type AccessType string
+
+const (
+	AccessTypeNodePort AccessType = "NodePort"
+	AccessTypeIngress  AccessType = "Ingress"
+)
+
+type HealthMode string
+
+const (
+	HealthModeStandard   HealthMode = "Standard"
+	HealthModeCompatible HealthMode = "Compatible"
+)
+
+type WorkspacePhase string
+
+const (
+	WorkspacePhasePending  WorkspacePhase = "Pending"
+	WorkspacePhaseCreating WorkspacePhase = "Creating"
+	WorkspacePhaseRunning  WorkspacePhase = "Running"
+	WorkspacePhaseStopped  WorkspacePhase = "Stopped"
+	WorkspacePhaseDegraded WorkspacePhase = "Degraded"
+	WorkspacePhaseFailed   WorkspacePhase = "Failed"
+	WorkspacePhaseDeleting WorkspacePhase = "Deleting"
+)
+
+type ImageSpec struct {
+	Repository string            `json:"repository"`
+	PullPolicy corev1.PullPolicy `json:"pullPolicy,omitempty"`
+}
+
+type GPUResources struct {
+	Count        int32  `json:"count,omitempty"`
+	ResourceName string `json:"resourceName,omitempty"`
+}
+
+type WorkspaceResources struct {
+	CPURequest    resource.Quantity `json:"cpuRequest,omitempty"`
+	CPULimit      resource.Quantity `json:"cpuLimit,omitempty"`
+	MemoryRequest resource.Quantity `json:"memoryRequest,omitempty"`
+	MemoryLimit   resource.Quantity `json:"memoryLimit,omitempty"`
+	GPU           GPUResources      `json:"gpu,omitempty"`
+}
+
+type WorkspaceStorage struct {
+	Enabled           bool              `json:"enabled,omitempty"`
+	ExistingClaimName string            `json:"existingClaimName,omitempty"`
+	StorageClassName  string            `json:"storageClassName,omitempty"`
+	Size              resource.Quantity `json:"size,omitempty"`
+	MountDataPath     bool              `json:"mountDataPath,omitempty"`
+}
+
+type WorkspaceAccess struct {
+	Type             AccessType `json:"type,omitempty"`
+	Port             int32      `json:"port,omitempty"`
+	NodePort         int32      `json:"nodePort,omitempty"`
+	Hostname         string     `json:"hostname,omitempty"`
+	IngressClassName string     `json:"ingressClassName,omitempty"`
+	TLSSecretName    string     `json:"tlsSecretName,omitempty"`
+}
+
+type WorkspaceScheduling struct {
+	NodeSelector     map[string]string   `json:"nodeSelector,omitempty"`
+	Tolerations      []corev1.Toleration `json:"tolerations,omitempty"`
+	Affinity         *corev1.Affinity    `json:"affinity,omitempty"`
+	RuntimeClassName string              `json:"runtimeClassName,omitempty"`
+}
+
+type WorkspacePodOptions struct {
+	ShmSize                       resource.Quantity             `json:"shmSize,omitempty"`
+	HomeMountPath                 string                        `json:"homeMountPath,omitempty"`
+	TerminationGracePeriodSeconds *int64                        `json:"terminationGracePeriodSeconds,omitempty"`
+	ImagePullSecrets              []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+}
+
+type WorkspaceAdoption struct {
+	Mode                 string `json:"mode,omitempty"`
+	SourceDeploymentName string `json:"sourceDeploymentName,omitempty"`
+}
+
+// KasmWorkspaceSpec defines the desired state of KasmWorkspace
+type KasmWorkspaceSpec struct {
+	DisplayName  string              `json:"displayName,omitempty"`
+	Image        ImageSpec           `json:"image"`
+	TemplateRef  string              `json:"templateRef,omitempty"`
+	DesiredState DesiredState        `json:"desiredState,omitempty"`
+	Resources    WorkspaceResources  `json:"resources,omitempty"`
+	Storage      WorkspaceStorage    `json:"storage,omitempty"`
+	Access       WorkspaceAccess     `json:"access,omitempty"`
+	HealthMode   HealthMode          `json:"healthMode,omitempty"`
+	Env          []corev1.EnvVar     `json:"env,omitempty"`
+	Scheduling   WorkspaceScheduling `json:"scheduling,omitempty"`
+	PodOptions   WorkspacePodOptions `json:"podOptions,omitempty"`
+	Adoption     *WorkspaceAdoption  `json:"adoption,omitempty"`
+}
+
+// KasmWorkspaceStatus defines the observed state of KasmWorkspace.
+type KasmWorkspaceStatus struct {
+	// +listType=map
+	// +listMapKey=type
+	Conditions         []metav1.Condition `json:"conditions,omitempty"`
+	Phase              WorkspacePhase     `json:"phase,omitempty"`
+	URL                string             `json:"url,omitempty"`
+	NodePort           int32              `json:"nodePort,omitempty"`
+	PodName            string             `json:"podName,omitempty"`
+	NodeName           string             `json:"nodeName,omitempty"`
+	RestartCount       int32              `json:"restartCount,omitempty"`
+	ObservedGeneration int64              `json:"observedGeneration,omitempty"`
+	LastError          string             `json:"lastError,omitempty"`
+}
+
+// +kubebuilder:object:root=true
+// +kubebuilder:subresource:status
+// +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=".status.phase"
+// +kubebuilder:printcolumn:name="URL",type=string,JSONPath=".status.url"
+
+// KasmWorkspace is the Schema for the kasmworkspaces API
+type KasmWorkspace struct {
+	metav1.TypeMeta `json:",inline"`
+
+	// metadata is a standard object metadata
+	// +optional
+	metav1.ObjectMeta `json:"metadata,omitzero"`
+
+	// spec defines the desired state of KasmWorkspace
+	// +required
+	Spec KasmWorkspaceSpec `json:"spec"`
+
+	// status defines the observed state of KasmWorkspace
+	// +optional
+	Status KasmWorkspaceStatus `json:"status,omitzero"`
+}
+
+// +kubebuilder:object:root=true
+
+// KasmWorkspaceList contains a list of KasmWorkspace
+type KasmWorkspaceList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitzero"`
+	Items           []KasmWorkspace `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(&KasmWorkspace{}, &KasmWorkspaceList{})
+}

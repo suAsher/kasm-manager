@@ -8,4 +8,34 @@ layout:
 - go.kubebuilder.io/v4
 projectName: kasm-manager
 repo: wellspiking.ai/platform/kasm-manager
+resources:
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: wellspiking.ai
+  group: kasm
+  kind: KasmWorkspace
+  path: wellspiking.ai/platform/kasm-manager/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+  domain: wellspiking.ai
+  group: kasm
+  kind: KasmImageTemplate
+  path: wellspiking.ai/platform/kasm-manager/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+  domain: wellspiking.ai
+  group: kasm
+  kind: KasmClusterConfig
+  path: wellspiking.ai/platform/kasm-manager/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+  domain: wellspiking.ai
+  group: kasm
+  kind: KasmAuditEvent
+  path: wellspiking.ai/platform/kasm-manager/api/v1alpha1
+  version: v1alpha1
 version: "3"

@@ -1,0 +1,7 @@
+## Append samples of your project ##
+resources:
+- kasm_v1alpha1_kasmworkspace.yaml
+- kasm_v1alpha1_kasmimagetemplate.yaml
+- kasm_v1alpha1_kasmclusterconfig.yaml
+- kasm_v1alpha1_kasmauditevent.yaml
+# +kubebuilder:scaffold:manifestskustomizesamples

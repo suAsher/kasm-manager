@@ -1,0 +1,26 @@
+apiVersion: kasm.wellspiking.ai/v1alpha1
+kind: KasmWorkspace
+metadata:
+  labels:
+    app.kubernetes.io/name: kasm-manager
+    app.kubernetes.io/managed-by: kustomize
+  name: chromium-sample
+spec:
+  displayName: Chromium Sample
+  image:
+    repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+    pullPolicy: IfNotPresent
+  desiredState: Running
+  resources:
+    cpuRequest: "500m"
+    cpuLimit: "2"
+    memoryRequest: "1Gi"
+    memoryLimit: "4Gi"
+  storage:
+    enabled: true
+    storageClassName: ebs-ssd
+    size: 20Gi
+  access:
+    type: NodePort
+    port: 6901
+  healthMode: Compatible
