@@ -27,6 +27,18 @@ func (workspace *KasmWorkspace) ApplyDefaults() {
 	if workspace.Spec.HealthMode == "" {
 		workspace.Spec.HealthMode = HealthModeCompatible
 	}
+	if workspace.Spec.Resources.CPURequest.IsZero() {
+		workspace.Spec.Resources.CPURequest = resource.MustParse("500m")
+	}
+	if workspace.Spec.Resources.CPULimit.IsZero() {
+		workspace.Spec.Resources.CPULimit = resource.MustParse("2")
+	}
+	if workspace.Spec.Resources.MemoryRequest.IsZero() {
+		workspace.Spec.Resources.MemoryRequest = resource.MustParse("1Gi")
+	}
+	if workspace.Spec.Resources.MemoryLimit.IsZero() {
+		workspace.Spec.Resources.MemoryLimit = resource.MustParse("4Gi")
+	}
 	if workspace.Spec.Resources.GPU.ResourceName == "" {
 		workspace.Spec.Resources.GPU.ResourceName = "nvidia.com/gpu"
 	}
