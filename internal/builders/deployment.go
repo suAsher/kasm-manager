@@ -1,0 +1,245 @@
+package builders
+
+import (
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+
+	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
+)
+
+const permissionImage = "docker.io/library/busybox@sha256:7edf5efe6b86dbf01ccc3c76b32a37e8e23b84e6e154768e241e31446e89f780"
+
+func BuildDeployment(
+	workspace *kasmv1alpha1.KasmWorkspace,
+	secretName string,
+	claimName string,
+) *appsv1.Deployment {
+	labels := labelsFor(workspace)
+	replicas := int32(1)
+	if workspace.Spec.DesiredState == kasmv1alpha1.DesiredStateStopped {
+		replicas = 0
+	}
+
+	podSpec := corev1.PodSpec{
+		SecurityContext: &corev1.PodSecurityContext{
+			RunAsNonRoot: boolPointer(true),
+			RunAsUser:    int64Pointer(1000),
+			RunAsGroup:   int64Pointer(1000),
+			FSGroup:      int64Pointer(1000),
+		},
+		Containers:       []corev1.Container{buildWorkspaceContainer(workspace, secretName, claimName)},
+		NodeSelector:     cloneStringMap(workspace.Spec.Scheduling.NodeSelector),
+		Tolerations:      append([]corev1.Toleration(nil), workspace.Spec.Scheduling.Tolerations...),
+		ImagePullSecrets: append([]corev1.LocalObjectReference(nil), workspace.Spec.PodOptions.ImagePullSecrets...),
+	}
+	if workspace.Spec.Scheduling.Affinity != nil {
+		podSpec.Affinity = workspace.Spec.Scheduling.Affinity.DeepCopy()
+	}
+	if workspace.Spec.Scheduling.RuntimeClassName != "" {
+		podSpec.RuntimeClassName = stringPointer(workspace.Spec.Scheduling.RuntimeClassName)
+	}
+	if workspace.Spec.PodOptions.TerminationGracePeriodSeconds != nil {
+		podSpec.TerminationGracePeriodSeconds = int64Pointer(
+			*workspace.Spec.PodOptions.TerminationGracePeriodSeconds,
+		)
+	}
+	if claimName != "" {
+		podSpec.InitContainers = []corev1.Container{buildPermissionInitContainer()}
+	}
+	podSpec.Volumes = buildVolumes(workspace, claimName)
+
+	return &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            workspace.Name,
+			Namespace:       workspace.Namespace,
+			Labels:          cloneStringMap(labels),
+			OwnerReferences: ownerReferencesFor(workspace),
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: int32Pointer(replicas),
+			Strategy: appsv1.DeploymentStrategy{
+				Type: appsv1.RecreateDeploymentStrategyType,
+			},
+			Selector: &metav1.LabelSelector{
+				MatchLabels: cloneStringMap(labels),
+			},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{
+					Labels: cloneStringMap(labels),
+				},
+				Spec: podSpec,
+			},
+		},
+	}
+}
+
+func buildWorkspaceContainer(
+	workspace *kasmv1alpha1.KasmWorkspace,
+	secretName string,
+	claimName string,
+) corev1.Container {
+	requests := corev1.ResourceList{
+		corev1.ResourceCPU:    workspace.Spec.Resources.CPURequest.DeepCopy(),
+		corev1.ResourceMemory: workspace.Spec.Resources.MemoryRequest.DeepCopy(),
+	}
+	limits := corev1.ResourceList{
+		corev1.ResourceCPU:    workspace.Spec.Resources.CPULimit.DeepCopy(),
+		corev1.ResourceMemory: workspace.Spec.Resources.MemoryLimit.DeepCopy(),
+	}
+	if workspace.Spec.Resources.GPU.Count > 0 {
+		gpu := *resource.NewQuantity(
+			int64(workspace.Spec.Resources.GPU.Count),
+			resource.DecimalSI,
+		)
+		resourceName := corev1.ResourceName(workspace.Spec.Resources.GPU.ResourceName)
+		requests[resourceName] = gpu.DeepCopy()
+		limits[resourceName] = gpu.DeepCopy()
+	}
+
+	startupProbe, readinessProbe, livenessProbe := buildProbes(workspace)
+	container := corev1.Container{
+		Name:            "kasm",
+		Image:           workspace.Spec.Image.Repository,
+		ImagePullPolicy: workspace.Spec.Image.PullPolicy,
+		Ports: []corev1.ContainerPort{{
+			Name:          "https",
+			ContainerPort: workspace.Spec.Access.Port,
+			Protocol:      corev1.ProtocolTCP,
+		}},
+		EnvFrom: []corev1.EnvFromSource{{
+			SecretRef: &corev1.SecretEnvSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
+			},
+		}},
+		Env: append([]corev1.EnvVar(nil), workspace.Spec.Env...),
+		Resources: corev1.ResourceRequirements{
+			Requests: requests,
+			Limits:   limits,
+		},
+		SecurityContext: &corev1.SecurityContext{
+			RunAsNonRoot:             boolPointer(true),
+			RunAsUser:                int64Pointer(1000),
+			RunAsGroup:               int64Pointer(1000),
+			AllowPrivilegeEscalation: boolPointer(false),
+		},
+		StartupProbe:   startupProbe,
+		ReadinessProbe: readinessProbe,
+		LivenessProbe:  livenessProbe,
+		VolumeMounts: []corev1.VolumeMount{{
+			Name:      "shm",
+			MountPath: "/dev/shm",
+		}},
+	}
+	if claimName != "" {
+		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+			Name:      "data",
+			MountPath: workspace.Spec.PodOptions.HomeMountPath,
+			SubPath:   "home",
+		})
+		if workspace.Spec.Storage.MountDataPath {
+			container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+				Name:      "data",
+				MountPath: "/data",
+				SubPath:   "data",
+			})
+		}
+	}
+	return container
+}
+
+func buildPermissionInitContainer() corev1.Container {
+	return corev1.Container{
+		Name:    "fix-permissions",
+		Image:   permissionImage,
+		Command: []string{"sh", "-c", "mkdir -p /mnt/data/home /mnt/data/data && chown -R 1000:1000 /mnt/data"},
+		SecurityContext: &corev1.SecurityContext{
+			RunAsUser:                int64Pointer(0),
+			AllowPrivilegeEscalation: boolPointer(false),
+		},
+		VolumeMounts: []corev1.VolumeMount{{
+			Name:      "data",
+			MountPath: "/mnt/data",
+		}},
+	}
+}
+
+func buildVolumes(
+	workspace *kasmv1alpha1.KasmWorkspace,
+	claimName string,
+) []corev1.Volume {
+	volumes := []corev1.Volume{{
+		Name: "shm",
+		VolumeSource: corev1.VolumeSource{
+			EmptyDir: &corev1.EmptyDirVolumeSource{
+				Medium:    corev1.StorageMediumMemory,
+				SizeLimit: quantityPointer(workspace.Spec.PodOptions.ShmSize.DeepCopy()),
+			},
+		},
+	}}
+	if claimName != "" {
+		volumes = append(volumes, corev1.Volume{
+			Name: "data",
+			VolumeSource: corev1.VolumeSource{
+				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+					ClaimName: claimName,
+				},
+			},
+		})
+	}
+	return volumes
+}
+
+func buildProbes(
+	workspace *kasmv1alpha1.KasmWorkspace,
+) (*corev1.Probe, *corev1.Probe, *corev1.Probe) {
+	if workspace.Spec.HealthMode == kasmv1alpha1.HealthModeStandard {
+		return standardProbe(30), standardProbe(3), standardProbe(3)
+	}
+	return compatibleProbe(workspace.Spec.Access.Port, 30),
+		compatibleProbe(workspace.Spec.Access.Port, 3),
+		compatibleProbe(workspace.Spec.Access.Port, 3)
+}
+
+func standardProbe(failureThreshold int32) *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			Exec: &corev1.ExecAction{
+				Command: []string{"/opt/kasm/bin/healthcheck.sh"},
+			},
+		},
+		PeriodSeconds:    10,
+		TimeoutSeconds:   5,
+		FailureThreshold: failureThreshold,
+	}
+}
+
+func compatibleProbe(port int32, failureThreshold int32) *corev1.Probe {
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			TCPSocket: &corev1.TCPSocketAction{
+				Port: intstr.FromInt32(port),
+			},
+		},
+		PeriodSeconds:    10,
+		TimeoutSeconds:   3,
+		FailureThreshold: failureThreshold,
+	}
+}
+
+func quantityPointer(value resource.Quantity) *resource.Quantity {
+	return &value
+}
+
+func cloneStringMap(source map[string]string) map[string]string {
+	if source == nil {
+		return nil
+	}
+	cloned := make(map[string]string, len(source))
+	for key, value := range source {
+		cloned[key] = value
+	}
+	return cloned
+}

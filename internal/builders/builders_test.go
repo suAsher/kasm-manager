@@ -1,0 +1,257 @@
+package builders
+
+import (
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+
+	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
+)
+
+func TestBuildDeploymentPersistsHomeAndRequestsGPU(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.Resources.GPU.Count = 1
+
+	deployment := BuildDeployment(workspace, "browser-1-credentials", "browser-1-data")
+	container := deployment.Spec.Template.Spec.Containers[0]
+
+	if deployment.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Fatalf("strategy = %s", deployment.Spec.Strategy.Type)
+	}
+	gpuLimit := container.Resources.Limits[corev1.ResourceName("nvidia.com/gpu")]
+	if gpuLimit.Value() != 1 {
+		t.Fatalf("GPU limit missing: %#v", container.Resources.Limits)
+	}
+	gpuRequest := container.Resources.Requests[corev1.ResourceName("nvidia.com/gpu")]
+	if gpuRequest.Value() != 1 {
+		t.Fatalf("GPU request missing: %#v", container.Resources.Requests)
+	}
+	assertMount(t, container.VolumeMounts, "data", "/home/kasm-user")
+	assertMount(t, container.VolumeMounts, "shm", "/dev/shm")
+	if container.EnvFrom[0].SecretRef.Name != "browser-1-credentials" {
+		t.Fatalf("secret ref = %#v", container.EnvFrom)
+	}
+	if deployment.Spec.Template.Spec.SecurityContext.RunAsUser == nil ||
+		*deployment.Spec.Template.Spec.SecurityContext.RunAsUser != 1000 {
+		t.Fatalf("pod security context = %#v", deployment.Spec.Template.Spec.SecurityContext)
+	}
+	if len(deployment.Spec.Template.Spec.InitContainers) != 1 ||
+		!strings.Contains(deployment.Spec.Template.Spec.InitContainers[0].Image, "@sha256:") {
+		t.Fatalf("init container is not pinned: %#v", deployment.Spec.Template.Spec.InitContainers)
+	}
+	assertControlledByWorkspace(t, deployment.OwnerReferences, workspace)
+}
+
+func TestBuildDeploymentUsesHealthModeSpecificProbes(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.HealthMode = kasmv1alpha1.HealthModeStandard
+
+	standard := BuildDeployment(workspace, "credentials", "data").Spec.Template.Spec.Containers[0]
+	if standard.StartupProbe.Exec == nil ||
+		standard.ReadinessProbe.Exec == nil ||
+		standard.LivenessProbe.Exec == nil {
+		t.Fatalf("standard probes = %#v %#v %#v", standard.StartupProbe, standard.ReadinessProbe, standard.LivenessProbe)
+	}
+
+	workspace.Spec.HealthMode = kasmv1alpha1.HealthModeCompatible
+	compatible := BuildDeployment(workspace, "credentials", "data").Spec.Template.Spec.Containers[0]
+	if compatible.StartupProbe.TCPSocket == nil ||
+		compatible.ReadinessProbe.TCPSocket == nil ||
+		compatible.LivenessProbe.TCPSocket == nil {
+		t.Fatalf(
+			"compatible probes = %#v %#v %#v",
+			compatible.StartupProbe,
+			compatible.ReadinessProbe,
+			compatible.LivenessProbe,
+		)
+	}
+}
+
+func TestBuildDeploymentUsesZeroReplicasWhenStopped(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.DesiredState = kasmv1alpha1.DesiredStateStopped
+
+	deployment := BuildDeployment(workspace, "credentials", "data")
+
+	if deployment.Spec.Replicas == nil || *deployment.Spec.Replicas != 0 {
+		t.Fatalf("replicas = %#v", deployment.Spec.Replicas)
+	}
+}
+
+func TestBuildDeploymentDoesNotAliasWorkspaceMaps(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.Scheduling.NodeSelector = map[string]string{"node-type": "gpu"}
+
+	deployment := BuildDeployment(workspace, "credentials", "data")
+	deployment.Spec.Template.Spec.NodeSelector["node-type"] = "cpu"
+
+	if workspace.Spec.Scheduling.NodeSelector["node-type"] != "gpu" {
+		t.Fatalf("workspace node selector was mutated: %#v", workspace.Spec.Scheduling.NodeSelector)
+	}
+}
+
+func TestBuildSecretContainsOnlyVNCPW(t *testing.T) {
+	workspace := fixtureWorkspace()
+
+	secret := BuildSecret(workspace, "generated-password")
+
+	if len(secret.StringData) != 1 || secret.StringData["VNC_PW"] != "generated-password" {
+		t.Fatalf("secret data = %#v", secret.StringData)
+	}
+	assertControlledByWorkspace(t, secret.OwnerReferences, workspace)
+}
+
+func TestBuildPVCUsesEBSAndIsNotOwned(t *testing.T) {
+	workspace := fixtureWorkspace()
+
+	claim := BuildPVC(workspace)
+
+	if claim == nil {
+		t.Fatal("expected PVC")
+	}
+	if len(claim.OwnerReferences) != 0 {
+		t.Fatalf("PVC must be retained independently: %#v", claim.OwnerReferences)
+	}
+	if claim.Spec.StorageClassName == nil || *claim.Spec.StorageClassName != "ebs-ssd" {
+		t.Fatalf("storage class = %#v", claim.Spec.StorageClassName)
+	}
+	if len(claim.Spec.AccessModes) != 1 || claim.Spec.AccessModes[0] != corev1.ReadWriteOnce {
+		t.Fatalf("access modes = %#v", claim.Spec.AccessModes)
+	}
+	if claim.Spec.Resources.Requests.Storage().Cmp(resource.MustParse("20Gi")) != 0 {
+		t.Fatalf("storage = %s", claim.Spec.Resources.Requests.Storage().String())
+	}
+}
+
+func TestBuildPVCReusesExistingClaim(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.Storage.ExistingClaimName = "retained-data"
+
+	if claim := BuildPVC(workspace); claim != nil {
+		t.Fatalf("expected no new PVC, got %#v", claim)
+	}
+	if got := DataClaimName(workspace); got != "retained-data" {
+		t.Fatalf("claim name = %q", got)
+	}
+}
+
+func TestBuildServiceSupportsAutomaticNodePort(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.Access.NodePort = 0
+
+	service := BuildService(workspace)
+
+	if service.Spec.Type != corev1.ServiceTypeNodePort {
+		t.Fatalf("service type = %s", service.Spec.Type)
+	}
+	if service.Spec.Ports[0].NodePort != 0 {
+		t.Fatalf("nodePort = %d", service.Spec.Ports[0].NodePort)
+	}
+	if service.Spec.Ports[0].Port != 6901 ||
+		service.Spec.Ports[0].TargetPort.IntValue() != 6901 {
+		t.Fatalf("ports = %#v", service.Spec.Ports)
+	}
+	assertControlledByWorkspace(t, service.OwnerReferences, workspace)
+}
+
+func TestBuildIngressUsesHTTPSAndTLS(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.Access = kasmv1alpha1.WorkspaceAccess{
+		Type:             kasmv1alpha1.AccessTypeIngress,
+		Port:             6901,
+		Hostname:         "browser-1.example.com",
+		IngressClassName: "nginx",
+		TLSSecretName:    "workspace-tls",
+	}
+
+	ingress := BuildIngress(workspace, "browser-1")
+
+	if ingress == nil {
+		t.Fatal("expected Ingress")
+	}
+	if ingress.Annotations["nginx.ingress.kubernetes.io/backend-protocol"] != "HTTPS" {
+		t.Fatalf("annotations = %#v", ingress.Annotations)
+	}
+	if ingress.Spec.IngressClassName == nil || *ingress.Spec.IngressClassName != "nginx" {
+		t.Fatalf("IngressClass = %#v", ingress.Spec.IngressClassName)
+	}
+	if ingress.Spec.Rules[0].Host != "browser-1.example.com" {
+		t.Fatalf("host = %q", ingress.Spec.Rules[0].Host)
+	}
+	if len(ingress.Spec.TLS) != 1 || ingress.Spec.TLS[0].SecretName != "workspace-tls" {
+		t.Fatalf("TLS = %#v", ingress.Spec.TLS)
+	}
+	assertControlledByWorkspace(t, ingress.OwnerReferences, workspace)
+}
+
+func fixtureWorkspace() *kasmv1alpha1.KasmWorkspace {
+	return &kasmv1alpha1.KasmWorkspace{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: kasmv1alpha1.GroupVersion.String(),
+			Kind:       "KasmWorkspace",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "browser-1",
+			Namespace: "team-a",
+			UID:       types.UID("workspace-uid"),
+		},
+		Spec: kasmv1alpha1.KasmWorkspaceSpec{
+			Image: kasmv1alpha1.ImageSpec{
+				Repository: "harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2",
+				PullPolicy: corev1.PullIfNotPresent,
+			},
+			DesiredState: kasmv1alpha1.DesiredStateRunning,
+			Resources: kasmv1alpha1.WorkspaceResources{
+				CPURequest:    resource.MustParse("500m"),
+				CPULimit:      resource.MustParse("2"),
+				MemoryRequest: resource.MustParse("1Gi"),
+				MemoryLimit:   resource.MustParse("4Gi"),
+				GPU: kasmv1alpha1.GPUResources{
+					ResourceName: "nvidia.com/gpu",
+				},
+			},
+			Storage: kasmv1alpha1.WorkspaceStorage{
+				Enabled:          true,
+				StorageClassName: "ebs-ssd",
+				Size:             resource.MustParse("20Gi"),
+			},
+			Access: kasmv1alpha1.WorkspaceAccess{
+				Type: kasmv1alpha1.AccessTypeNodePort,
+				Port: 6901,
+			},
+			HealthMode: kasmv1alpha1.HealthModeCompatible,
+			PodOptions: kasmv1alpha1.WorkspacePodOptions{
+				ShmSize:       resource.MustParse("1Gi"),
+				HomeMountPath: "/home/kasm-user",
+			},
+		},
+	}
+}
+
+func assertMount(t *testing.T, mounts []corev1.VolumeMount, name, path string) {
+	t.Helper()
+	for _, mount := range mounts {
+		if mount.Name == name && mount.MountPath == path {
+			return
+		}
+	}
+	t.Fatalf("mount %s at %s not found in %#v", name, path, mounts)
+}
+
+func assertControlledByWorkspace(
+	t *testing.T,
+	references []metav1.OwnerReference,
+	workspace *kasmv1alpha1.KasmWorkspace,
+) {
+	t.Helper()
+	if len(references) != 1 ||
+		references[0].UID != workspace.UID ||
+		references[0].Kind != "KasmWorkspace" {
+		t.Fatalf("owner references = %#v", references)
+	}
+}
