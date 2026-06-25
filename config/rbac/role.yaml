@@ -16,6 +16,15 @@ rules:
 - apiGroups:
   - ""
   resources:
+  - namespaces
+  verbs:
+  - create
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
   - persistentvolumeclaims
   - secrets
   - services
@@ -28,6 +37,12 @@ rules:
   - update
   - watch
 - apiGroups:
+  - ""
+  resources:
+  - pods/log
+  verbs:
+  - get
+- apiGroups:
   - apps
   resources:
   - deployments
@@ -38,6 +53,15 @@ rules:
   - list
   - patch
   - update
+  - watch
+- apiGroups:
+  - kasm.wellspiking.ai
+  resources:
+  - kasmauditevents
+  verbs:
+  - create
+  - get
+  - list
   - watch
 - apiGroups:
   - kasm.wellspiking.ai

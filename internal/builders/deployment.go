@@ -68,11 +68,25 @@ func BuildDeployment(
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels: cloneStringMap(labels),
+					Labels:      cloneStringMap(labels),
+					Annotations: restartAnnotations(workspace),
 				},
 				Spec: podSpec,
 			},
 		},
+	}
+}
+
+func restartAnnotations(workspace *kasmv1alpha1.KasmWorkspace) map[string]string {
+	if workspace.Annotations == nil {
+		return nil
+	}
+	restartedAt := workspace.Annotations[kasmv1alpha1.RestartedAtAnnotation]
+	if restartedAt == "" {
+		return nil
+	}
+	return map[string]string{
+		kasmv1alpha1.RestartedAtAnnotation: restartedAt,
 	}
 }
 

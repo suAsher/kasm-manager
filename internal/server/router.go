@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"wellspiking.ai/platform/kasm-manager/internal/platform"
 	"wellspiking.ai/platform/kasm-manager/internal/security"
 )
 
@@ -20,6 +21,7 @@ type Config struct {
 	Sessions      *security.SessionManager
 	CSRF          *security.CSRFManager
 	LoginLimiter  *security.LoginLimiter
+	Workspaces    platform.WorkspaceService
 }
 
 func NewRouter(config Config) (http.Handler, error) {
@@ -42,11 +44,29 @@ func NewRouter(config Config) (http.Handler, error) {
 
 	handler := authHandler{config: config}
 	router := chi.NewRouter()
+	router.Use(requestIDMiddleware)
 	router.Route("/api/auth", func(router chi.Router) {
 		router.Post("/login", handler.login)
 		router.Post("/logout", handler.logout)
 		router.Get("/session", handler.session)
 		router.Get("/csrf", handler.csrf)
 	})
+	if config.Workspaces != nil {
+		workspaceHandler := workspaceHandler{service: config.Workspaces}
+		router.Route("/api/workspaces", func(router chi.Router) {
+			router.Use(handler.requireSession)
+			router.Get("/", workspaceHandler.list)
+			router.With(handler.requireCSRF).Post("/", workspaceHandler.create)
+			router.Get("/{namespace}/{name}", workspaceHandler.get)
+			router.With(handler.requireCSRF).Patch("/{namespace}/{name}", workspaceHandler.update)
+			router.With(handler.requireCSRF).Delete("/{namespace}/{name}", workspaceHandler.delete)
+			router.With(handler.requireCSRF).Post(
+				"/{namespace}/{name}/actions/{action}",
+				workspaceHandler.action,
+			)
+			router.Get("/{namespace}/{name}/credentials", workspaceHandler.credentials)
+			router.Get("/{namespace}/{name}/logs", workspaceHandler.logs)
+		})
+	}
 	return router, nil
 }

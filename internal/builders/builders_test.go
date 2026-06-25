@@ -95,6 +95,20 @@ func TestBuildDeploymentDoesNotAliasWorkspaceMaps(t *testing.T) {
 	}
 }
 
+func TestBuildDeploymentPropagatesRestartAnnotationToPodTemplate(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Annotations = map[string]string{
+		"kasm.wellspiking.ai/restartedAt": "2026-06-25T12:00:00Z",
+	}
+
+	deployment := BuildDeployment(workspace, "credentials", "data")
+
+	if deployment.Spec.Template.Annotations["kasm.wellspiking.ai/restartedAt"] !=
+		"2026-06-25T12:00:00Z" {
+		t.Fatalf("pod template annotations = %#v", deployment.Spec.Template.Annotations)
+	}
+}
+
 func TestBuildSecretContainsOnlyVNCPW(t *testing.T) {
 	workspace := fixtureWorkspace()
 

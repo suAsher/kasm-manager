@@ -1,0 +1,121 @@
+package platform
+
+import (
+	"context"
+	"errors"
+
+	corev1 "k8s.io/api/core/v1"
+
+	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
+)
+
+var (
+	ErrNotFound  = errors.New("resource not found")
+	ErrConflict  = errors.New("resource conflict")
+	ErrForbidden = errors.New("operation is forbidden")
+	ErrInvalid   = errors.New("invalid input")
+)
+
+const RestartedAtAnnotation = kasmv1alpha1.RestartedAtAnnotation
+
+type WorkspaceMetadataInput struct {
+	Name            string `json:"name"`
+	Namespace       string `json:"namespace"`
+	CreateNamespace bool   `json:"createNamespace,omitempty"`
+}
+
+type CreateWorkspaceRequest struct {
+	Metadata WorkspaceMetadataInput         `json:"metadata"`
+	Spec     kasmv1alpha1.KasmWorkspaceSpec `json:"spec"`
+}
+
+type UpdateWorkspaceRequest struct {
+	Spec kasmv1alpha1.KasmWorkspaceSpec `json:"spec"`
+}
+
+type WorkspaceFilter struct {
+	Namespace  string
+	Phase      string
+	Image      string
+	AccessType string
+	GPUOnly    bool
+}
+
+type WorkspaceSummary struct {
+	Namespace    string                          `json:"namespace"`
+	Name         string                          `json:"name"`
+	DisplayName  string                          `json:"displayName,omitempty"`
+	Image        string                          `json:"image"`
+	Phase        kasmv1alpha1.WorkspacePhase     `json:"phase,omitempty"`
+	AccessType   kasmv1alpha1.AccessType         `json:"accessType"`
+	URL          string                          `json:"url,omitempty"`
+	NodeName     string                          `json:"nodeName,omitempty"`
+	NodePort     int32                           `json:"nodePort,omitempty"`
+	RestartCount int32                           `json:"restartCount,omitempty"`
+	GPU          kasmv1alpha1.GPUResources       `json:"gpu,omitempty"`
+	Resources    kasmv1alpha1.WorkspaceResources `json:"resources,omitempty"`
+}
+
+type WorkspaceDetail struct {
+	Workspace *kasmv1alpha1.KasmWorkspace   `json:"workspace"`
+	Pod       *corev1.Pod                   `json:"pod,omitempty"`
+	Service   *corev1.Service               `json:"service,omitempty"`
+	PVC       *corev1.PersistentVolumeClaim `json:"pvc,omitempty"`
+	Events    []corev1.Event                `json:"events,omitempty"`
+}
+
+type ActionRequest struct {
+	Action          string `json:"action"`
+	TargetName      string `json:"targetName,omitempty"`
+	TargetNamespace string `json:"targetNamespace,omitempty"`
+}
+
+type ActionResult struct {
+	Action    string `json:"action"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Message   string `json:"message,omitempty"`
+}
+
+type WorkspaceCredentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+type LogOptions struct {
+	Container string
+	TailLines int64
+}
+
+type PodLogReader interface {
+	Read(context.Context, string, string, string, int64) (string, error)
+}
+
+type PodLogReaderFunc func(
+	context.Context,
+	string,
+	string,
+	string,
+	int64,
+) (string, error)
+
+func (read PodLogReaderFunc) Read(
+	ctx context.Context,
+	namespace string,
+	pod string,
+	container string,
+	tailLines int64,
+) (string, error) {
+	return read(ctx, namespace, pod, container, tailLines)
+}
+
+type WorkspaceService interface {
+	List(context.Context, WorkspaceFilter) ([]WorkspaceSummary, error)
+	Create(context.Context, CreateWorkspaceRequest) (*kasmv1alpha1.KasmWorkspace, error)
+	Get(context.Context, string, string) (*WorkspaceDetail, error)
+	Update(context.Context, string, string, UpdateWorkspaceRequest) (*kasmv1alpha1.KasmWorkspace, error)
+	Delete(context.Context, string, string) error
+	Action(context.Context, string, string, ActionRequest) (*ActionResult, error)
+	Credentials(context.Context, string, string) (WorkspaceCredentials, error)
+	Logs(context.Context, string, string, LogOptions) (string, error)
+}

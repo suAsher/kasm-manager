@@ -17,26 +17,34 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"flag"
+	"net/http"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
 	"wellspiking.ai/platform/kasm-manager/internal/controller"
+	"wellspiking.ai/platform/kasm-manager/internal/platform"
+	platformserver "wellspiking.ai/platform/kasm-manager/internal/server"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -186,6 +194,59 @@ func main() {
 		os.Exit(1)
 	}
 	// +kubebuilder:scaffold:builder
+
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		setupLog.Error(err, "Failed to create Kubernetes clientset")
+		os.Exit(1)
+	}
+	workspaceManager := &platform.WorkspaceManager{
+		Client: mgr.GetClient(),
+		PodLogs: platform.PodLogReaderFunc(func(
+			ctx context.Context,
+			namespace string,
+			pod string,
+			container string,
+			tailLines int64,
+		) (string, error) {
+			raw, err := clientset.CoreV1().Pods(namespace).GetLogs(
+				pod,
+				&corev1.PodLogOptions{
+					Container: container,
+					TailLines: &tailLines,
+				},
+			).DoRaw(ctx)
+			return string(raw), err
+		}),
+	}
+	serverConfig, httpAddress, err := platformserver.ConfigFromEnvironment(
+		os.Getenv,
+		workspaceManager,
+	)
+	if err != nil {
+		setupLog.Error(err, "Failed to load management API configuration")
+		os.Exit(1)
+	}
+	router, err := platformserver.NewRouter(serverConfig)
+	if err != nil {
+		setupLog.Error(err, "Failed to create management API router")
+		os.Exit(1)
+	}
+	httpServer := &http.Server{
+		Addr:              httpAddress,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		setupLog.Info("Starting management API", "address", httpAddress)
+		return platformserver.RunHTTP(ctx, httpServer)
+	})); err != nil {
+		setupLog.Error(err, "Failed to register management API")
+		os.Exit(1)
+	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up health check")

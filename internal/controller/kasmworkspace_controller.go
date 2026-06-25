@@ -49,8 +49,11 @@ type KasmWorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmworkspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmworkspaces/finalizers,verbs=update
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmimagetemplates;kasmclusterconfigs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmauditevents,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=secrets;services;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=pods;events,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;patch;delete
 

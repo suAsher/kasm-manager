@@ -6,9 +6,10 @@ import (
 )
 
 type responseEnvelope struct {
-	Success bool           `json:"success"`
-	Data    any            `json:"data,omitempty"`
-	Error   *responseError `json:"error,omitempty"`
+	Success   bool           `json:"success"`
+	Data      any            `json:"data,omitempty"`
+	Error     *responseError `json:"error,omitempty"`
+	RequestID string         `json:"requestId,omitempty"`
 }
 
 type responseError struct {
@@ -31,6 +32,10 @@ func writeError(writer http.ResponseWriter, status int, code, message string) {
 }
 
 func writeJSON(writer http.ResponseWriter, status int, value any) {
+	if envelope, ok := value.(responseEnvelope); ok {
+		envelope.RequestID = writer.Header().Get(requestIDHeader)
+		value = envelope
+	}
 	writer.Header().Set("Content-Type", "application/json")
 	writer.WriteHeader(status)
 	_ = json.NewEncoder(writer).Encode(value)
