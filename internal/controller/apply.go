@@ -2,9 +2,7 @@ package controller
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
-	"math/big"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -16,9 +14,8 @@ import (
 
 	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
 	"wellspiking.ai/platform/kasm-manager/internal/builders"
+	"wellspiking.ai/platform/kasm-manager/internal/security"
 )
-
-const passwordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
 
 func (r *KasmWorkspaceReconciler) ensureCredentials(
 	ctx context.Context,
@@ -35,7 +32,7 @@ func (r *KasmWorkspaceReconciler) ensureCredentials(
 		return err
 	}
 
-	password, err := generatePassword(24)
+	password, err := security.GenerateVNCPassphrase()
 	if err != nil {
 		return err
 	}
@@ -225,19 +222,4 @@ func claimNameFor(workspace *kasmv1alpha1.KasmWorkspace) string {
 		return ""
 	}
 	return builders.DataClaimName(workspace)
-}
-
-func generatePassword(length int) (string, error) {
-	if length < 1 {
-		return "", fmt.Errorf("password length must be positive")
-	}
-	value := make([]byte, length)
-	for index := range value {
-		randomIndex, err := rand.Int(rand.Reader, big.NewInt(int64(len(passwordAlphabet))))
-		if err != nil {
-			return "", fmt.Errorf("generate password: %w", err)
-		}
-		value[index] = passwordAlphabet[randomIndex.Int64()]
-	}
-	return string(value), nil
 }

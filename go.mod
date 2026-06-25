@@ -3,8 +3,10 @@ module wellspiking.ai/platform/kasm-manager
 go 1.25.7
 
 require (
+	github.com/go-chi/chi/v5 v5.3.0
 	github.com/onsi/ginkgo/v2 v2.27.2
 	github.com/onsi/gomega v1.38.2
+	golang.org/x/crypto v0.45.0
 	k8s.io/api v0.35.0
 	k8s.io/apimachinery v0.35.0
 	k8s.io/client-go v0.35.0
