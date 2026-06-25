@@ -1,0 +1,7 @@
+.worktrees/
+.tools/
+bin/
+coverage.out
+dist/
+node_modules/
+
