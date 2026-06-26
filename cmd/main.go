@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/tls"
 	"flag"
+	"io/fs"
 	"net/http"
 	"os"
 	"time"
@@ -227,6 +228,12 @@ func main() {
 		setupLog.Error(err, "Failed to load management API configuration")
 		os.Exit(1)
 	}
+	staticAssets, err := fs.Sub(webAssets, "dist")
+	if err != nil {
+		setupLog.Error(err, "Failed to load embedded web assets")
+		os.Exit(1)
+	}
+	serverConfig.StaticAssets = staticAssets
 	router, err := platformserver.NewRouter(serverConfig)
 	if err != nil {
 		setupLog.Error(err, "Failed to create management API router")

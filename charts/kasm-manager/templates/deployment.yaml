@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kasm-manager.fullname" . }}
+  labels:
+    {{- include "kasm-manager.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "kasm-manager.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kasm-manager.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "kasm-manager.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: manager
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --leader-elect={{ .Values.leaderElection.enabled }}
+            - --metrics-bind-address=0
+            - --health-probe-bind-address=:8081
+          env:
+            - name: HTTP_BIND_ADDRESS
+              value: {{ .Values.http.bindAddress | quote }}
+            - name: XDG_CACHE_HOME
+              value: {{ .Values.runtimeCachePath | quote }}
+            - name: ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kasm-manager.adminSecretName" . }}
+                  key: ADMIN_USERNAME
+            - name: ADMIN_PASSWORD_HASH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kasm-manager.adminSecretName" . }}
+                  key: ADMIN_PASSWORD_HASH
+            - name: SESSION_SIGNING_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "kasm-manager.adminSecretName" . }}
+                  key: SESSION_SIGNING_KEY
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: runtime-cache
+              mountPath: {{ .Values.runtimeCachePath }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: runtime-cache
+          emptyDir: {}

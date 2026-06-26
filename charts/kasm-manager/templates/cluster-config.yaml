@@ -1,0 +1,22 @@
+apiVersion: kasm.wellspiking.ai/v1alpha1
+kind: KasmClusterConfig
+metadata:
+  name: cluster
+  labels:
+    {{- include "kasm-manager.labels" . | nindent 4 }}
+spec:
+  defaultStorageClass: {{ .Values.clusterConfig.defaultStorageClass | quote }}
+  defaultDiskSize: {{ .Values.clusterConfig.defaultDiskSize | quote }}
+  defaultShmSize: {{ .Values.clusterConfig.defaultShmSize | quote }}
+  ingressClassName: {{ .Values.clusterConfig.ingressClassName | quote }}
+  domainSuffix: {{ .Values.clusterConfig.domainSuffix | quote }}
+  tlsSecretName: {{ .Values.clusterConfig.tlsSecretName | quote }}
+  externalNodeAddress: {{ .Values.clusterConfig.externalNodeAddress | quote }}
+  nodePortMin: {{ .Values.clusterConfig.nodePortMin }}
+  nodePortMax: {{ .Values.clusterConfig.nodePortMax }}
+  gpuResourceName: {{ .Values.clusterConfig.gpuResourceName | quote }}
+  gpuRuntimeClassName: {{ .Values.clusterConfig.gpuRuntimeClassName | quote }}
+  discoveryImagePrefixes:
+    {{- toYaml .Values.clusterConfig.discoveryImagePrefixes | nindent 4 }}
+  managedLabels:
+    app.kubernetes.io/managed-by: kasm-manager

@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io/fs"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
@@ -21,6 +22,7 @@ type Config struct {
 	Sessions      *security.SessionManager
 	CSRF          *security.CSRFManager
 	LoginLimiter  *security.LoginLimiter
+	StaticAssets  fs.FS
 	Workspaces    platform.WorkspaceService
 	Operations    platform.OperationsService
 }
@@ -102,6 +104,9 @@ func NewRouter(config Config) (http.Handler, error) {
 			router.With(handler.requireCSRF).Patch("/api/settings", operationsHandler.updateSettings)
 			router.Get("/api/audit-events", operationsHandler.auditEvents)
 		})
+	}
+	if config.StaticAssets != nil {
+		router.NotFound(staticHandler(config.StaticAssets).ServeHTTP)
 	}
 	return router, nil
 }

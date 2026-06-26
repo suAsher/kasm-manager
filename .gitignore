@@ -3,5 +3,6 @@
 bin/
 coverage.out
 dist/
+!cmd/dist/
+!cmd/dist/index.html
 node_modules/
-

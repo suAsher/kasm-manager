@@ -1,0 +1,6 @@
+apiVersion: v2
+name: kasm-manager
+description: Admin-only Kasm workspace manager for Kubernetes/VKE
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

@@ -1,0 +1,20 @@
+{{- range .Values.imageTemplates }}
+---
+apiVersion: kasm.wellspiking.ai/v1alpha1
+kind: KasmImageTemplate
+metadata:
+  name: {{ .name | quote }}
+  labels:
+    app.kubernetes.io/managed-by: kasm-manager
+spec:
+  description: {{ .description | quote }}
+  image:
+    repository: {{ .image.repository | quote }}
+    pullPolicy: {{ default "IfNotPresent" .image.pullPolicy | quote }}
+  healthMode: {{ default "Compatible" .healthMode | quote }}
+  defaultResources:
+    {{- toYaml .defaultResources | nindent 4 }}
+  defaultStorageSize: {{ .defaultStorageSize | quote }}
+  capabilities:
+    {{- toYaml .capabilities | nindent 4 }}
+{{- end }}

@@ -1,0 +1,95 @@
+suite: kasm-manager rendered resources
+templates:
+  - templates/admin-secret.yaml
+  - templates/cluster-config.yaml
+  - templates/deployment.yaml
+  - templates/ingress.yaml
+  - templates/rbac.yaml
+tests:
+  - it: requires an existing admin secret or explicit generated values
+    template: templates/admin-secret.yaml
+    set:
+      admin.existingSecret: ""
+      admin.createSecret: true
+    asserts:
+      - failedTemplate:
+          errorMessage: admin.passwordHash is required when admin.createSecret=true
+
+  - it: runs non-root with read-only root filesystem and writable emptyDir mounts
+    template: templates/deployment.yaml
+    set:
+      admin.existingSecret: kasm-manager-admin
+      image.repository: kasm-manager
+      image.tag: test
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tmp
+            emptyDir: {}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: runtime-cache
+            mountPath: /var/cache/kasm-manager
+
+  - it: renders only required ClusterRole permissions
+    template: templates/rbac.yaml
+    asserts:
+      - contains:
+          path: rules
+          content:
+            apiGroups: ["kasm.wellspiking.ai"]
+            resources: ["kasmclusterconfigs", "kasmimagetemplates", "kasmworkspaces"]
+            verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+      - notContains:
+          path: rules
+          content:
+            apiGroups: ["*"]
+            resources: ["*"]
+            verbs: ["*"]
+
+  - it: renders default ebs-ssd cluster config
+    template: templates/cluster-config.yaml
+    asserts:
+      - equal:
+          path: spec.defaultStorageClass
+          value: ebs-ssd
+
+  - it: renders optional ingress with TLS
+    template: templates/ingress.yaml
+    set:
+      admin.existingSecret: kasm-manager-admin
+      ingress.enabled: true
+      ingress.className: nginx
+      ingress.host: kasm.example.com
+      ingress.tls.enabled: true
+      ingress.tls.secretName: kasm-manager-tls
+    asserts:
+      - equal:
+          path: spec.ingressClassName
+          value: nginx
+      - equal:
+          path: spec.rules[0].host
+          value: kasm.example.com
+      - equal:
+          path: spec.tls[0].secretName
+          value: kasm-manager-tls
+
+  - it: does not render a sample plaintext password
+    template: templates/admin-secret.yaml
+    set:
+      admin.createSecret: true
+      admin.username: admin
+      admin.passwordHash: "$argon2id$v=19$m=65536,t=3,p=2$hash"
+      admin.sessionSigningKey: "0123456789abcdef0123456789abcdef"
+    asserts:
+      - notMatchRegex:
+          path: stringData.ADMIN_PASSWORD_HASH
+          pattern: "password|changeme|admin123"

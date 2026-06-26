@@ -1,0 +1,105 @@
+replicaCount: 1
+
+image:
+  repository: kasm-manager
+  tag: latest
+  pullPolicy: IfNotPresent
+
+nameOverride: ""
+fullnameOverride: ""
+
+admin:
+  existingSecret: kasm-manager-admin
+  createSecret: false
+  username: admin
+  passwordHash: ""
+  sessionSigningKey: ""
+
+leaderElection:
+  enabled: true
+
+http:
+  bindAddress: ":8080"
+
+runtimeCachePath: /var/cache/kasm-manager
+
+service:
+  type: ClusterIP
+  port: 80
+
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  tls:
+    enabled: false
+    secretName: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+
+networkPolicy:
+  enabled: true
+  apiServerCIDR: 0.0.0.0/0
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+clusterConfig:
+  defaultStorageClass: ebs-ssd
+  defaultDiskSize: 20Gi
+  defaultShmSize: 1Gi
+  ingressClassName: ""
+  domainSuffix: ""
+  tlsSecretName: ""
+  externalNodeAddress: ""
+  nodePortMin: 30900
+  nodePortMax: 30999
+  gpuResourceName: nvidia.com/gpu
+  gpuRuntimeClassName: ""
+  discoveryImagePrefixes:
+    - kasmweb/
+    - /kasmweb/
+    - kasm/
+
+imageTemplates:
+  - name: chromium
+    description: Standard Chromium image managed by Kasm Manager
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultResources:
+      cpuRequest: 500m
+      cpuLimit: "2"
+      memoryRequest: 1Gi
+      memoryLimit: 4Gi
+    defaultStorageSize: 20Gi
+    capabilities:
+      - chromium
+      - desktop
