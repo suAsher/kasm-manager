@@ -90,6 +90,52 @@ func TestWorkspaceListPassesFilters(t *testing.T) {
 	}
 }
 
+func TestWorkspacePreviewRendersRedactedYAML(t *testing.T) {
+	service := &fakeWorkspaceService{}
+	router := testWorkspaceRouter(t, service)
+	body := `{
+	  "metadata":{"name":"browser-1","namespace":"team-a"},
+	  "spec":{
+	    "image":{"repository":"kasmweb/chromium:1.16.0"},
+	    "resources":{"cpuRequest":"500m","cpuLimit":"2","memoryRequest":"1Gi","memoryLimit":"4Gi","gpu":{"count":0}},
+	    "storage":{"enabled":true,"storageClassName":"ebs-ssd","size":"20Gi"},
+	    "access":{"type":"NodePort","port":6901},
+	    "healthMode":"Compatible",
+	    "podOptions":{"shmSize":"1Gi","homeMountPath":"/home/kasm-user"}
+	  }
+	}`
+	request := authenticatedWorkspaceRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/workspaces/preview",
+		body,
+		true,
+	)
+	recorder := httptest.NewRecorder()
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	for _, fragment := range []string{
+		"kind: KasmWorkspace",
+		"kind: Secret",
+		"kind: PersistentVolumeClaim",
+		"kind: Deployment",
+		"kind: Service",
+		"[REDACTED]",
+	} {
+		if !bytes.Contains(recorder.Body.Bytes(), []byte(fragment)) {
+			t.Fatalf("preview missing %q: %s", fragment, recorder.Body.String())
+		}
+	}
+	if bytes.Contains(recorder.Body.Bytes(), []byte("generated")) {
+		t.Fatalf("preview leaked generated credential material: %s", recorder.Body.String())
+	}
+}
+
 func TestWorkspaceActionUsesNamedActionRoute(t *testing.T) {
 	service := &fakeWorkspaceService{}
 	router := testWorkspaceRouter(t, service)

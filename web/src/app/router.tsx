@@ -3,6 +3,7 @@ import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 import { useAuth } from '../auth/auth-context'
 import { AppShell } from '../layout/AppShell'
 import { DashboardPage } from '../pages/DashboardPage'
+import { CreateWorkspacePage } from '../pages/CreateWorkspacePage'
 import { LoginPage } from '../pages/LoginPage'
 import { WorkspaceDetailPage } from '../pages/WorkspaceDetailPage'
 import { WorkspacesPage } from '../pages/WorkspacesPage'
@@ -48,7 +49,7 @@ export function AppRouter() {
       <Route element={<RequireAuth />}>
         <Route element={<DashboardPage />} index />
         <Route element={<WorkspacesPage />} path="/workspaces" />
-        <Route element={<PlaceholderPage title="创建工作区" />} path="/workspaces/new" />
+        <Route element={<CreateWorkspacePage />} path="/workspaces/new" />
         <Route element={<WorkspaceDetailPage />} path="/workspaces/:namespace/:name" />
         <Route element={<PlaceholderPage title="镜像模板" />} path="/templates" />
         <Route element={<PlaceholderPage title="持久化卷" />} path="/volumes" />

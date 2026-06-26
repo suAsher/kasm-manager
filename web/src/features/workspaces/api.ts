@@ -1,4 +1,5 @@
 import { api } from '../../api/client'
+import type { WorkspaceDraft } from './schema'
 
 export type WorkspacePhase = 'Degraded' | 'Failed' | 'Pending' | 'Running' | 'Stopped' | string
 
@@ -93,6 +94,30 @@ export type WorkspaceCredentials = {
 
 export type WorkspaceAction = 'rebuild' | 'reset-password' | 'restart' | 'start' | 'stop'
 
+export type WorkspaceTemplate = {
+  metadata: { name: string }
+  spec: {
+    access?: { type?: 'Ingress' | 'NodePort' }
+    healthMode?: 'Compatible' | 'Standard'
+    image?: { repository?: string }
+    resources?: {
+      cpuLimit?: string
+      cpuRequest?: string
+      memoryLimit?: string
+      memoryRequest?: string
+    }
+    storage?: { enabled?: boolean; size?: string; storageClassName?: string }
+  }
+}
+
+export type PersistentVolumeClaim = {
+  metadata: { name: string; namespace: string }
+  spec?: {
+    resources?: { requests?: { storage?: string } }
+    storageClassName?: string
+  }
+}
+
 export function listWorkspaces(filters: WorkspaceFilters) {
   const params = new URLSearchParams()
   if (filters.namespace) {
@@ -143,4 +168,88 @@ export function getWorkspaceLogs(namespace: string, name: string) {
   return api.get<{ logs: string }>(
     `/api/workspaces/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs`,
   )
+}
+
+export function listTemplates() {
+  return api.get<WorkspaceTemplate[]>('/api/templates')
+}
+
+export function listVolumes(namespace?: string) {
+  const query = namespace ? `?namespace=${encodeURIComponent(namespace)}` : ''
+  return api.get<PersistentVolumeClaim[]>(`/api/volumes${query}`)
+}
+
+export function previewWorkspace(draft: WorkspaceDraft) {
+  return api.post<{ yaml: string }>('/api/workspaces/preview', draftToRequest(draft))
+}
+
+export function createWorkspace(draft: WorkspaceDraft) {
+  return api.post<unknown>('/api/workspaces', draftToRequest(draft))
+}
+
+function draftToRequest(draft: WorkspaceDraft) {
+  return {
+    metadata: draft.metadata,
+    spec: {
+      access:
+        draft.access.type === 'Ingress'
+          ? {
+              hostname: draft.access.hostname,
+              ingressClassName: draft.access.ingressClassName,
+              port: 6901,
+              tlsSecretName: draft.access.tlsSecretName,
+              type: 'Ingress',
+            }
+          : {
+              nodePort: draft.access.nodePort,
+              port: 6901,
+              type: 'NodePort',
+            },
+      env: draft.advanced.env,
+      healthMode: draft.advanced.healthMode,
+      image: {
+        pullPolicy: draft.image.pullPolicy,
+        repository: draft.image.repository,
+      },
+      podOptions: {
+        homeMountPath: '/home/kasm-user',
+        shmSize: '1Gi',
+      },
+      resources: {
+        cpuLimit: draft.resources.cpuLimit,
+        cpuRequest: draft.resources.cpuRequest,
+        gpu: {
+          count: draft.resources.gpuCount,
+          resourceName: 'nvidia.com/gpu',
+        },
+        memoryLimit: draft.resources.memoryLimit,
+        memoryRequest: draft.resources.memoryRequest,
+      },
+      scheduling: {
+        nodeSelector: nodeSelectorFromDraft(draft.advanced.nodeSelector),
+        runtimeClassName: draft.advanced.runtimeClassName,
+      },
+      storage:
+        draft.storage.mode === 'none'
+          ? { enabled: false }
+          : draft.storage.mode === 'existing'
+            ? { enabled: true, existingClaimName: draft.storage.claimName }
+            : {
+                enabled: true,
+                size: draft.storage.size,
+                storageClassName: draft.storage.storageClassName,
+              },
+    },
+  }
+}
+
+function nodeSelectorFromDraft(value: string | undefined) {
+  if (!value) {
+    return undefined
+  }
+  const [key, selectorValue] = value.split('=')
+  if (!key || !selectorValue) {
+    return undefined
+  }
+  return { [key.trim()]: selectorValue.trim() }
 }

@@ -6,9 +6,17 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/yaml"
 
+	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
+	"wellspiking.ai/platform/kasm-manager/internal/builders"
 	"wellspiking.ai/platform/kasm-manager/internal/platform"
 )
 
@@ -51,6 +59,36 @@ func (handler workspaceHandler) create(writer http.ResponseWriter, request *http
 		return
 	}
 	writeSuccess(writer, http.StatusAccepted, workspace)
+}
+
+func (handler workspaceHandler) preview(writer http.ResponseWriter, request *http.Request) {
+	var payload platform.CreateWorkspaceRequest
+	if err := decodeJSONBody(writer, request, &payload); err != nil {
+		writeError(writer, http.StatusBadRequest, "INVALID_REQUEST", "Invalid workspace request")
+		return
+	}
+	workspace := &kasmv1alpha1.KasmWorkspace{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: kasmv1alpha1.GroupVersion.String(),
+			Kind:       "KasmWorkspace",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      payload.Metadata.Name,
+			Namespace: payload.Metadata.Namespace,
+		},
+		Spec: payload.Spec,
+	}
+	workspace.ApplyDefaults()
+	if err := kasmv1alpha1.ValidateWorkspace(workspace, kasmv1alpha1.DefaultLimits()); err != nil {
+		writeError(writer, http.StatusUnprocessableEntity, "INVALID_INPUT", "Invalid input")
+		return
+	}
+	rendered, err := renderWorkspacePreview(workspace)
+	if err != nil {
+		writeError(writer, http.StatusInternalServerError, "PREVIEW_ERROR", "Could not render preview")
+		return
+	}
+	writeSuccess(writer, http.StatusOK, map[string]string{"yaml": rendered})
 }
 
 func (handler workspaceHandler) get(writer http.ResponseWriter, request *http.Request) {
@@ -165,6 +203,53 @@ func (handler workspaceHandler) logs(writer http.ResponseWriter, request *http.R
 		return
 	}
 	writeSuccess(writer, http.StatusOK, map[string]string{"logs": logs})
+}
+
+func renderWorkspacePreview(workspace *kasmv1alpha1.KasmWorkspace) (string, error) {
+	credentialName := builders.CredentialsSecretName(workspace)
+	claimName := builders.DataClaimName(workspace)
+	objects := []any{
+		workspace,
+		builders.BuildSecret(workspace, "[REDACTED]"),
+	}
+	if claim := builders.BuildPVC(workspace); claim != nil {
+		objects = append(objects, claim)
+	}
+	objects = append(
+		objects,
+		builders.BuildDeployment(workspace, credentialName, claimName),
+		builders.BuildService(workspace),
+	)
+	if ingress := builders.BuildIngress(workspace, workspace.Name); ingress != nil {
+		objects = append(objects, ingress)
+	}
+
+	documents := make([]string, 0, len(objects))
+	for _, object := range objects {
+		object = withPreviewTypeMeta(object)
+		rendered, err := yaml.Marshal(object)
+		if err != nil {
+			return "", err
+		}
+		documents = append(documents, strings.TrimSpace(string(rendered)))
+	}
+	return strings.Join(documents, "\n---\n") + "\n", nil
+}
+
+func withPreviewTypeMeta(object any) any {
+	switch typed := object.(type) {
+	case *corev1.Secret:
+		typed.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
+	case *corev1.PersistentVolumeClaim:
+		typed.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "PersistentVolumeClaim"}
+	case *corev1.Service:
+		typed.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}
+	case *appsv1.Deployment:
+		typed.TypeMeta = metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}
+	case *networkingv1.Ingress:
+		typed.TypeMeta = metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "Ingress"}
+	}
+	return object
 }
 
 func allowedAction(action string) bool {

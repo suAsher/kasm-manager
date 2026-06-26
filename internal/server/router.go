@@ -58,6 +58,7 @@ func NewRouter(config Config) (http.Handler, error) {
 			router.Use(handler.requireSession)
 			router.Get("/", workspaceHandler.list)
 			router.With(handler.requireCSRF).Post("/", workspaceHandler.create)
+			router.With(handler.requireCSRF).Post("/preview", workspaceHandler.preview)
 			router.Get("/{namespace}/{name}", workspaceHandler.get)
 			router.With(handler.requireCSRF).Patch("/{namespace}/{name}", workspaceHandler.update)
 			router.With(handler.requireCSRF).Delete("/{namespace}/{name}", workspaceHandler.delete)
