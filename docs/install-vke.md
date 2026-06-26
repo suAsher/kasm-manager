@@ -1,10 +1,30 @@
-# VKE 安装手册
+# Kasm Manager VKE 部署说明
 
-本文档用于把 Kasm Manager 安装到火山引擎 VKE。所有命令默认在仓库根目录执行。
+这份文档只写“怎么部署起来”。运维、扩容、故障处理看 [operations.md](operations.md)。
 
-## 1. 集群预检
+## 你要先准备什么
 
-先确认 VKE 具备存储、访问、GPU 与镜像拉取条件：
+本机需要这些命令：
+
+```bash
+kubectl version --client
+helm version
+go version
+openssl version
+```
+
+你还需要确认 4 个值：
+
+| 名称 | 示例 | 说明 |
+|---|---|---|
+| Manager 镜像 | `harbor.example.com/platform/kasm-manager:v0.1.0` | 你构建并推到 Harbor 的管理平台镜像 |
+| Kasm 镜像 | `harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:...` | 工作区实际运行的浏览器镜像 |
+| StorageClass | `ebs-ssd` | VKE 默认云盘 StorageClass |
+| NodePort 段 | `30900-30999` | 需要在安全组放通 |
+
+## 1. 检查 VKE 集群
+
+先跑下面 5 条。能通过再继续。
 
 ```bash
 kubectl get storageclass ebs-ssd
@@ -14,98 +34,59 @@ kubectl get runtimeclass
 kubectl -n kube-system get pods | grep -i nvidia
 ```
 
-解释：
+判断方式：
 
-- `ebs-ssd` 是默认 PVC StorageClass。若名称不同，安装时设置 `clusterConfig.defaultStorageClass`。
-- `ingressclass` 为空时只能先用 NodePort，或先安装 Ingress Controller。
-- GPU 节点应能看到 `nvidia.com/gpu.present` 或等价标签。
-- GPU RuntimeClass 由集群运行时决定，例如 `nvidia`。
-- NVIDIA Device Plugin 必须正常运行，否则 GPU Pod 会调度失败。
+- 只用 CPU：第 3-5 条没有 GPU 也可以先忽略。
+- 只用 NodePort：第 2 条没有 IngressClass 也可以先忽略。
+- 要用 GPU：必须有 GPU 节点、NVIDIA 插件和对应 RuntimeClass。
 
-## 2. 准备 Harbor 拉取 Secret
+## 2. 准备 Manager 镜像
 
-如果 Kasm 镜像或 Manager 镜像在私有 Harbor，先创建 imagePullSecret：
+如果你还没有 Manager 镜像，先构建并推送：
 
 ```bash
-kubectl create namespace kasm-manager-system --dry-run=client -o yaml | kubectl apply -f -
-AUTH_B64="$(printf '%s:%s' "$HARBOR_USERNAME" "$HARBOR_TOKEN" | base64 | tr -d '\n')"
-cat > /tmp/harbor-dockerconfig.json <<EOF
-{"auths":{"harbor.example.com":{"auth":"${AUTH_B64}"}}}
-EOF
-kubectl -n kasm-manager-system create secret generic harbor-pull \
-  --from-file=.dockerconfigjson=/tmp/harbor-dockerconfig.json \
-  --type=kubernetes.io/dockerconfigjson \
-  --dry-run=client -o yaml | kubectl apply -f -
-rm -f /tmp/harbor-dockerconfig.json
+docker build -t harbor.example.com/platform/kasm-manager:v0.1.0 .
+docker push harbor.example.com/platform/kasm-manager:v0.1.0
 ```
 
-工作区命名空间也需要同名或单独的拉取 Secret：
+如果集群拉 Harbor 需要认证，先在 `kasm-manager-system` 命名空间准备镜像拉取 Secret。Secret 名称建议固定为 `harbor-pull`。
+
+如果你已经有可用 Secret，跳过创建；后面在 `values-vke.yaml` 里引用它。
+
+## 3. 创建管理员 Secret
+
+这个脚本会：
+
+- 让你输入一次管理台登录密码；
+- 生成 Argon2id hash；
+- 生成 session key；
+- 写入 Kubernetes Secret；
+- 不把明文密码写到文件里。
 
 ```bash
-kubectl create namespace kasm-workspaces --dry-run=client -o yaml | kubectl apply -f -
-AUTH_B64="$(printf '%s:%s' "$HARBOR_USERNAME" "$HARBOR_TOKEN" | base64 | tr -d '\n')"
-cat > /tmp/harbor-dockerconfig.json <<EOF
-{"auths":{"harbor.example.com":{"auth":"${AUTH_B64}"}}}
-EOF
-kubectl -n kasm-workspaces create secret generic harbor-pull \
-  --from-file=.dockerconfigjson=/tmp/harbor-dockerconfig.json \
-  --type=kubernetes.io/dockerconfigjson \
-  --dry-run=client -o yaml | kubectl apply -f -
-rm -f /tmp/harbor-dockerconfig.json
+chmod +x scripts/create-admin-secret.sh
+scripts/create-admin-secret.sh
 ```
 
-## 3. 生成管理员 Argon2id hash 和 session key
+默认会创建：
 
-不要把管理员明文写入 values 文件。用交互输入生成 hash：
+```text
+namespace: kasm-manager-system
+secret:    kasm-manager-admin
+username:  admin
+```
+
+如果要改命名空间或用户名：
 
 ```bash
-read -rsp 'Admin secret: ' ADMIN_SECRET
-echo
-HASH_DIR="$(mktemp -d)"
-cat > "$HASH_DIR/main.go" <<'GO'
-package main
-
-import (
-	"fmt"
-	"io"
-	"os"
-	"strings"
-
-	"wellspiking.ai/platform/kasm-manager/internal/security"
-)
-
-func main() {
-	raw, err := io.ReadAll(os.Stdin)
-	if err != nil {
-		panic(err)
-	}
-	hash, err := security.HashPassword(strings.TrimSpace(string(raw)))
-	if err != nil {
-		panic(err)
-	}
-	fmt.Print(hash)
-}
-GO
-ADMIN_PASSWORD_HASH="$(printf '%s' "$ADMIN_SECRET" | go run "$HASH_DIR/main.go")"
-rm -rf "$HASH_DIR"
-unset ADMIN_SECRET
-
-SESSION_SIGNING_KEY="$(openssl rand -base64 48)"
+KASM_MANAGER_NAMESPACE=kasm-manager-system \
+KASM_MANAGER_ADMIN_USERNAME=admin \
+scripts/create-admin-secret.sh
 ```
 
-创建管理员 Secret：
+## 4. 写 values-vke.yaml
 
-```bash
-kubectl -n kasm-manager-system create secret generic kasm-manager-admin \
-  --from-literal=ADMIN_USERNAME=admin \
-  --from-literal=ADMIN_PASSWORD_HASH="$ADMIN_PASSWORD_HASH" \
-  --from-literal=SESSION_SIGNING_KEY="$SESSION_SIGNING_KEY" \
-  --dry-run=client -o yaml | kubectl apply -f -
-```
-
-## 4. 安装或升级 Helm Chart
-
-准备生产 values，例如 `values-vke.yaml`：
+复制下面内容，新建 `values-vke.yaml`。先用 NodePort 跑通，Ingress/TLS 后面再加。
 
 ```yaml
 image:
@@ -113,26 +94,33 @@ image:
   tag: v0.1.0
   pullPolicy: IfNotPresent
 
+imagePullSecrets:
+  - name: harbor-pull
+
 admin:
   existingSecret: kasm-manager-admin
   createSecret: false
+
+service:
+  type: ClusterIP
+  port: 80
 
 clusterConfig:
   defaultStorageClass: ebs-ssd
   defaultDiskSize: 20Gi
   defaultShmSize: 1Gi
-  ingressClassName: nginx
-  domainSuffix: kasm.example.com
-  tlsSecretName: kasm-wildcard-tls
-  externalNodeAddress: ""
   nodePortMin: 30900
   nodePortMax: 30999
+  externalNodeAddress: "<你的节点公网IP或负载均衡IP>"
   gpuResourceName: nvidia.com/gpu
-  gpuRuntimeClassName: nvidia
+  gpuRuntimeClassName: ""
+  ingressClassName: ""
+  domainSuffix: ""
+  tlsSecretName: ""
 
 imageTemplates:
   - name: chromium
-    description: Standard Chromium workspace
+    description: Chromium workspace
     image:
       repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
       pullPolicy: IfNotPresent
@@ -145,7 +133,14 @@ imageTemplates:
     defaultStorageSize: 20Gi
 ```
 
-安装：
+必须改的地方：
+
+1. `image.repository`
+2. `image.tag`
+3. `clusterConfig.externalNodeAddress`
+4. `imageTemplates[0].image.repository`，如果你不用默认 Chromium 镜像
+
+## 5. 安装
 
 ```bash
 helm upgrade --install kasm-manager charts/kasm-manager \
@@ -156,14 +151,87 @@ helm upgrade --install kasm-manager charts/kasm-manager \
   --timeout 5m
 ```
 
-升级前备份 CRD 与现有资源：
+检查：
 
 ```bash
-mkdir -p backup/kasm-crds
-kubectl get crd -o yaml | grep -A999 'kasm.wellspiking.ai' > backup/kasm-crds/crds.yaml
-kubectl get kasmworkspaces.kasm.wellspiking.ai -A -o yaml > backup/kasm-crds/workspaces.yaml
-kubectl get kasmimagetemplates.kasm.wellspiking.ai -o yaml > backup/kasm-crds/templates.yaml
-kubectl get kasmclusterconfigs.kasm.wellspiking.ai -o yaml > backup/kasm-crds/cluster-configs.yaml
+kubectl -n kasm-manager-system get pod,svc,deploy
+kubectl get kasmclusterconfigs.kasm.wellspiking.ai
+kubectl get kasmimagetemplates.kasm.wellspiking.ai
+```
+
+如果 Pod 是 `Running`，管理平台已经起来了。
+
+## 6. 打开管理台
+
+先用 port-forward 验证：
+
+```bash
+kubectl -n kasm-manager-system port-forward svc/kasm-manager 18080:80
+```
+
+浏览器打开：
+
+```text
+http://127.0.0.1:18080
+```
+
+登录：
+
+```text
+用户名: admin
+密码: 第 3 步你输入的密码
+```
+
+## 7. 创建第一个 Kasm
+
+进入页面后：
+
+1. 点“工作区”。
+2. 点“创建工作区”。
+3. 选择 `chromium` 模板，或直接填镜像。
+4. 存储保持默认 `ebs-ssd`。
+5. 访问方式先选 `NodePort`。
+6. 点“生成预览”，确认会生成 `KasmWorkspace`、Secret、PVC、Deployment、Service。
+7. 点“创建工作区”。
+
+创建完成后，页面会显示访问地址。NodePort 要能访问，VKE 安全组需要放通：
+
+```text
+TCP 30900-30999
+```
+
+## 8. 如果要启用 Ingress/TLS
+
+先确认集群有 IngressClass：
+
+```bash
+kubectl get ingressclass
+```
+
+然后把 `values-vke.yaml` 改成：
+
+```yaml
+clusterConfig:
+  ingressClassName: nginx
+  domainSuffix: kasm.example.com
+  tlsSecretName: kasm-wildcard-tls
+```
+
+注意：
+
+- 平台不会自动创建 DNS。
+- TLS Secret 必须存在于工作区所在命名空间。
+- 建议先用 NodePort 跑通，再切 Ingress。
+
+## 9. 升级和回滚
+
+升级前备份：
+
+```bash
+mkdir -p backup/kasm
+kubectl get kasmworkspaces.kasm.wellspiking.ai -A -o yaml > backup/kasm/workspaces.yaml
+kubectl get kasmimagetemplates.kasm.wellspiking.ai -o yaml > backup/kasm/templates.yaml
+kubectl get kasmclusterconfigs.kasm.wellspiking.ai -o yaml > backup/kasm/cluster-configs.yaml
 ```
 
 升级：
@@ -183,57 +251,15 @@ helm history kasm-manager -n kasm-manager-system
 helm rollback kasm-manager <REVISION> -n kasm-manager-system --wait --timeout 5m
 ```
 
-## 5. 访问方式
+## 10. 常见卡点
 
-### NodePort
+| 现象 | 先查什么 |
+|---|---|
+| 管理台 Pod 起不来 | `kubectl -n kasm-manager-system describe pod <pod>` |
+| 镜像拉不下来 | Harbor pull secret、镜像地址、digest 是否存在 |
+| 创建工作区后 Pending | `kubectl -n <namespace> describe pod <workspace-pod>` |
+| PVC 一直 Pending | `kubectl get storageclass ebs-ssd` |
+| NodePort 打不开 | VKE 安全组是否放通 `30900-30999` |
+| GPU 调度失败 | NVIDIA 插件、RuntimeClass、GPU 节点余量 |
 
-NodePort 需要在 VKE 节点安全组/防火墙开放平台配置的端口段，例如：
-
-```text
-TCP 30900-30999
-```
-
-如果节点没有公网 IP，需走负载均衡或 Ingress。
-
-### Ingress + TLS
-
-平台不创建 DNS 记录。你需要：
-
-1. 准备 Ingress Controller 和 IngressClass。
-2. 把 `*.kasm.example.com` 或单工作区域名解析到 Ingress 入口。
-3. 在工作区命名空间创建 TLS Secret，或配置默认 `clusterConfig.tlsSecretName`。
-
-验证：
-
-```bash
-kubectl get ingressclass
-kubectl -n kasm-workspaces get ingress
-kubectl -n kasm-workspaces get secret kasm-wildcard-tls
-```
-
-## 6. VKE EBS RWO 限制
-
-VKE EBS 通常是 `ReadWriteOnce`。同一个 PVC 同一时刻只能挂载到一个节点上的一个工作区 Pod。平台的停止/启动/重建会复用 PVC，但不要把同一个 PVC 并发挂给多个工作区。
-
-## 7. 安装后检查
-
-```bash
-kubectl -n kasm-manager-system get deploy,svc,pod
-kubectl get kasmclusterconfigs.kasm.wellspiking.ai
-kubectl get kasmimagetemplates.kasm.wellspiking.ai
-kubectl get kasmworkspaces.kasm.wellspiking.ai -A
-```
-
-浏览器访问方式取决于你的暴露方式：
-
-- Ingress：访问管理台域名。
-- 临时调试：`kubectl -n kasm-manager-system port-forward svc/kasm-manager 18080:80` 后访问 `http://127.0.0.1:18080`。
-
-## 8. 本地 kind 烟测
-
-```bash
-test/e2e/install.sh
-source test-results/e2e/browser-env.sh
-cd web
-npm exec playwright test -- -c ../test/e2e/playwright.config.ts
-```
+更详细排障看 [operations.md](operations.md)。

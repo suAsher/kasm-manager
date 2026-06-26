@@ -39,6 +39,17 @@ tests:
             name: runtime-cache
             mountPath: /var/cache/kasm-manager
 
+  - it: renders manager image pull secrets for private registries
+    template: templates/deployment.yaml
+    set:
+      admin.existingSecret: kasm-manager-admin
+      imagePullSecrets[0].name: harbor-pull
+    asserts:
+      - contains:
+          path: spec.template.spec.imagePullSecrets
+          content:
+            name: harbor-pull
+
   - it: renders only required ClusterRole permissions
     template: templates/rbac.yaml
     asserts:
