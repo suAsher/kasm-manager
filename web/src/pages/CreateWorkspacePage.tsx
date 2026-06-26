@@ -153,6 +153,7 @@ function applyTemplateDefaults(
   if (!template) {
     return draft
   }
+  const resources = template.spec.resources ?? template.spec.defaultResources
   return {
     ...draft,
     access: {
@@ -175,16 +176,16 @@ function applyTemplateDefaults(
       ...draft.resources,
       cpuLimit: dirtyFields.has('resources.cpuLimit')
         ? draft.resources.cpuLimit
-        : (template.spec.resources?.cpuLimit ?? draft.resources.cpuLimit),
+        : (resources?.cpuLimit ?? draft.resources.cpuLimit),
       cpuRequest: dirtyFields.has('resources.cpuRequest')
         ? draft.resources.cpuRequest
-        : (template.spec.resources?.cpuRequest ?? draft.resources.cpuRequest),
+        : (resources?.cpuRequest ?? draft.resources.cpuRequest),
       memoryLimit: dirtyFields.has('resources.memoryLimit')
         ? draft.resources.memoryLimit
-        : (template.spec.resources?.memoryLimit ?? draft.resources.memoryLimit),
+        : (resources?.memoryLimit ?? draft.resources.memoryLimit),
       memoryRequest: dirtyFields.has('resources.memoryRequest')
         ? draft.resources.memoryRequest
-        : (template.spec.resources?.memoryRequest ?? draft.resources.memoryRequest),
+        : (resources?.memoryRequest ?? draft.resources.memoryRequest),
     },
     storage: {
       ...draft.storage,
@@ -196,7 +197,7 @@ function applyTemplateDefaults(
             : 'none',
       size: dirtyFields.has('storage.size')
         ? draft.storage.size
-        : (template.spec.storage?.size ?? draft.storage.size),
+        : (template.spec.storage?.size ?? template.spec.defaultStorageSize ?? draft.storage.size),
       storageClassName: dirtyFields.has('storage.storageClassName')
         ? draft.storage.storageClassName
         : (template.spec.storage?.storageClassName ?? draft.storage.storageClassName),

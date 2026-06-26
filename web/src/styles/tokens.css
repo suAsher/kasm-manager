@@ -181,6 +181,11 @@ h1 {
   justify-content: flex-start;
 }
 
+.inline-actions {
+  display: inline-flex;
+  gap: 8px;
+}
+
 .filter-bar {
   background: var(--panel);
   border: 1px solid var(--line);

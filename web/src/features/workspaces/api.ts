@@ -98,6 +98,13 @@ export type WorkspaceTemplate = {
   metadata: { name: string }
   spec: {
     access?: { type?: 'Ingress' | 'NodePort' }
+    defaultResources?: {
+      cpuLimit?: string
+      cpuRequest?: string
+      memoryLimit?: string
+      memoryRequest?: string
+    }
+    defaultStorageSize?: string
     healthMode?: 'Compatible' | 'Standard'
     image?: { repository?: string }
     resources?: {
