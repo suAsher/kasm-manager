@@ -3,7 +3,10 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
+	"time"
 
+	platformmetrics "wellspiking.ai/platform/kasm-manager/internal/metrics"
 	"wellspiking.ai/platform/kasm-manager/internal/platform"
 	"wellspiking.ai/platform/kasm-manager/internal/security"
 )
@@ -11,6 +14,71 @@ import (
 type contextKey string
 
 const sessionClaimsKey contextKey = "session-claims"
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (recorder *statusRecorder) WriteHeader(status int) {
+	recorder.status = status
+	recorder.ResponseWriter.WriteHeader(status)
+}
+
+func recoverMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				writeError(writer, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal server error")
+			}
+		}()
+		next.ServeHTTP(writer, request)
+	})
+}
+
+func secureHeadersMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		header := writer.Header()
+		header.Set("X-Content-Type-Options", "nosniff")
+		header.Set("X-Frame-Options", "DENY")
+		header.Set("Referrer-Policy", "no-referrer")
+		header.Set("Cross-Origin-Opener-Policy", "same-origin")
+		next.ServeHTTP(writer, request)
+	})
+}
+
+func apiMetricsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		started := time.Now()
+		recorder := &statusRecorder{ResponseWriter: writer, status: http.StatusOK}
+		next.ServeHTTP(recorder, request)
+		if strings.HasPrefix(request.URL.Path, "/api/") {
+			platformmetrics.Default.ObserveAPIRequest(
+				request.Method,
+				metricRoute(request.URL.Path),
+				platformmetrics.StatusClass(recorder.status),
+				time.Since(started),
+			)
+		}
+	})
+}
+
+func metricRoute(requestPath string) string {
+	switch {
+	case strings.HasPrefix(requestPath, "/api/auth/"):
+		return "/api/auth/*"
+	case strings.HasPrefix(requestPath, "/api/workspaces/"):
+		return "/api/workspaces/*"
+	case strings.HasPrefix(requestPath, "/api/templates/"):
+		return "/api/templates/*"
+	case strings.HasPrefix(requestPath, "/api/volumes/"):
+		return "/api/volumes/*"
+	case strings.HasPrefix(requestPath, "/api/discovery"):
+		return "/api/discovery"
+	default:
+		return requestPath
+	}
+}
 
 func (handler authHandler) requireSession(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

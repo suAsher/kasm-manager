@@ -17,14 +17,16 @@ const (
 )
 
 type Config struct {
-	AdminUsername string
-	PasswordHash  string
-	Sessions      *security.SessionManager
-	CSRF          *security.CSRFManager
-	LoginLimiter  *security.LoginLimiter
-	StaticAssets  fs.FS
-	Workspaces    platform.WorkspaceService
-	Operations    platform.OperationsService
+	AdminUsername  string
+	PasswordHash   string
+	Sessions       *security.SessionManager
+	CSRF           *security.CSRFManager
+	HealthCheck    HealthCheck
+	LoginLimiter   *security.LoginLimiter
+	ReadinessCheck HealthCheck
+	StaticAssets   fs.FS
+	Workspaces     platform.WorkspaceService
+	Operations     platform.OperationsService
 }
 
 func NewRouter(config Config) (http.Handler, error) {
@@ -47,7 +49,12 @@ func NewRouter(config Config) (http.Handler, error) {
 
 	handler := authHandler{config: config}
 	router := chi.NewRouter()
+	router.Use(recoverMiddleware)
+	router.Use(secureHeadersMiddleware)
 	router.Use(requestIDMiddleware)
+	router.Use(apiMetricsMiddleware)
+	router.Get("/healthz", healthHandler(config.HealthCheck))
+	router.Get("/readyz", healthHandler(config.ReadinessCheck))
 	router.Route("/api/auth", func(router chi.Router) {
 		router.Post("/login", handler.login)
 		router.Post("/logout", handler.logout)

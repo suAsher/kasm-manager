@@ -1,0 +1,103 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  backend:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+      - name: Generate manifests and code
+        run: make manifests generate
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+      - name: Vet
+        run: go vet ./...
+      - name: Unit and integration tests with coverage
+        run: |
+          make setup-envtest
+          envtest_k8s_version="$(go list -m -f '{{ .Version }}' k8s.io/api | sed -E 's/^v?[0-9]+\.([0-9]+).*/1.\1/')"
+          export KUBEBUILDER_ASSETS="$(./bin/setup-envtest use "$envtest_k8s_version" --bin-dir ./bin -p path)"
+          go test $(go list ./... | grep -v /test/e2e) -coverprofile=coverage.raw.out
+          grep -v 'zz_generated' coverage.raw.out > coverage.out
+          scripts/check-go-coverage.sh coverage.out
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  lint:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint
+        run: |
+          make lint-config
+          make lint
+
+  frontend:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8b760b8c13b5a30e4a17e63e12d281c1661fd5d4 # v6.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install web dependencies
+        run: npm --prefix web ci
+      - name: Install coverage provider
+        run: npm --prefix web install --no-save @vitest/coverage-v8@4.1.9
+      - name: Web tests with coverage
+        run: npm --prefix web test -- --run --coverage
+      - name: Web build
+        run: npm --prefix web run build
+      - name: npm audit
+        run: npm --prefix web audit --audit-level=high
+
+  package:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8b760b8c13b5a30e4a17e63e12d281c1661fd5d4 # v6.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+      - name: Install helm unittest
+        run: helm plugin install https://github.com/helm-unittest/helm-unittest.git
+      - name: Helm lint
+        run: helm lint charts/kasm-manager
+      - name: Helm unittest
+        run: helm unittest charts/kasm-manager
+      - name: Docker build
+        run: docker build -t kasm-manager:test .

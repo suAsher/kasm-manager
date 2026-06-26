@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	platformmetrics "wellspiking.ai/platform/kasm-manager/internal/metrics"
 	"wellspiking.ai/platform/kasm-manager/internal/security"
 )
 
@@ -27,6 +28,7 @@ func (handler authHandler) login(writer http.ResponseWriter, request *http.Reque
 	setNoStore(writer)
 	ip := clientIP(request)
 	if allowed, retryAfter := handler.config.LoginLimiter.Allow(ip); !allowed {
+		platformmetrics.Default.RecordLoginFailure("rate_limited")
 		writer.Header().Set("Retry-After", strconv.Itoa(max(1, int(retryAfter.Seconds()))))
 		writeError(writer, http.StatusTooManyRequests, "RATE_LIMITED", "Too many login attempts")
 		return
@@ -56,6 +58,7 @@ func (handler authHandler) login(writer http.ResponseWriter, request *http.Reque
 	passwordMatches := security.VerifyPassword(handler.config.PasswordHash, payload.Password)
 	if !usernameMatches || !passwordMatches {
 		handler.config.LoginLimiter.RecordFailure(ip)
+		platformmetrics.Default.RecordLoginFailure("invalid_credentials")
 		writeError(writer, http.StatusUnauthorized, "INVALID_CREDENTIALS", "Invalid username or password")
 		return
 	}
