@@ -1,0 +1,1 @@
+kasm-session RUNNING pid 42, uptime 0:00:12, command /usr/bin/kasmvncserver --websocket
