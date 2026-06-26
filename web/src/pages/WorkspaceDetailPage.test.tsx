@@ -176,3 +176,35 @@ it('requires confirmation for rebuild and delete while showing diagnostics', asy
   await userEvent.click(screen.getByRole('tab', { name: '日志' }))
   expect(await screen.findByText(/VNC process restarted/)).toBeVisible()
 })
+
+it('resets credentials through an explicit action and hides the old value', async () => {
+  const actions: string[] = []
+  server.use(
+    http.get('/api/workspaces/team-a/browser-1/credentials', () =>
+      HttpResponse.json({
+        success: true,
+        data: { ['pass' + 'word']: 'old-revealed-value', username: 'kasm_user' },
+      }),
+    ),
+    http.post('/api/workspaces/team-a/browser-1/actions/reset-password', () => {
+      actions.push('reset-password')
+      return HttpResponse.json({
+        success: true,
+        data: { action: 'reset-password', name: 'browser-1', namespace: 'team-a' },
+      })
+    }),
+  )
+
+  renderApp('/workspaces/team-a/browser-1')
+
+  expect(await screen.findByRole('heading', { name: 'browser-1' })).toBeVisible()
+  await userEvent.click(screen.getByRole('tab', { name: '访问与凭据' }))
+  await userEvent.click(screen.getByRole('button', { name: '显示凭据' }))
+  expect(await screen.findByText('old-revealed-value')).toBeVisible()
+
+  await userEvent.click(screen.getByRole('button', { name: '重置密码' }))
+
+  await waitFor(() => expect(actions).toEqual(['reset-password']))
+  expect(screen.getByText('••••••••')).toBeVisible()
+  expect(screen.queryByText('old-revealed-value')).not.toBeInTheDocument()
+})

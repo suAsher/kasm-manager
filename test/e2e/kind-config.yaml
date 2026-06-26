@@ -1,0 +1,39 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: kasm-manager-e2e
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080
+        hostPort: 18080
+        protocol: TCP
+      - containerPort: 30900
+        hostPort: 30900
+        protocol: TCP
+      - containerPort: 30901
+        hostPort: 30901
+        protocol: TCP
+      - containerPort: 30902
+        hostPort: 30902
+        protocol: TCP
+      - containerPort: 30903
+        hostPort: 30903
+        protocol: TCP
+      - containerPort: 30904
+        hostPort: 30904
+        protocol: TCP
+      - containerPort: 30905
+        hostPort: 30905
+        protocol: TCP
+      - containerPort: 30906
+        hostPort: 30906
+        protocol: TCP
+      - containerPort: 30907
+        hostPort: 30907
+        protocol: TCP
+      - containerPort: 30908
+        hostPort: 30908
+        protocol: TCP
+      - containerPort: 30909
+        hostPort: 30909
+        protocol: TCP

@@ -50,7 +50,10 @@ export function WorkspaceDetailPage() {
   const actionMutation = useMutation({
     mutationFn: (action: WorkspaceAction) => workspaceAction(namespace, name, action),
     onError: (caught) => setError(errorMessage(caught)),
-    onSuccess: () => {
+    onSuccess: (_result, action) => {
+      if (action === 'reset-password') {
+        setCredentials(null)
+      }
       setConfirm(null)
       void queryClient.invalidateQueries({ queryKey: ['workspace', namespace, name] })
       void queryClient.invalidateQueries({ queryKey: ['workspaces'] })
@@ -72,6 +75,11 @@ export function WorkspaceDetailPage() {
   async function revealCredentials() {
     setError('')
     setCredentials(await getWorkspaceCredentials(namespace, name))
+  }
+
+  function resetCredentials() {
+    setError('')
+    actionMutation.mutate('reset-password')
   }
 
   if (detail.isLoading) {
@@ -135,7 +143,17 @@ export function WorkspaceDetailPage() {
           </button>
         ))}
       </div>
-      <div className="detail-panel">{renderTab(activeTab, detail.data, credentials, revealCredentials, logs.data?.logs)}</div>
+      <div className="detail-panel">
+        {renderTab(
+          activeTab,
+          detail.data,
+          credentials,
+          revealCredentials,
+          resetCredentials,
+          actionMutation.isPending,
+          logs.data?.logs,
+        )}
+      </div>
       {confirm === 'rebuild' ? (
         <ConfirmDialog
           description="将删除当前 Pod 并由控制器重新拉起，现有 PVC 不会删除。"
@@ -167,6 +185,8 @@ function renderTab(
   detail: WorkspaceDetail,
   credentials: WorkspaceCredentials | null,
   revealCredentials: () => Promise<void>,
+  resetCredentials: () => void,
+  resetCredentialsBusy: boolean,
   logs?: string,
 ) {
   switch (tab) {
@@ -178,6 +198,8 @@ function renderTab(
           credentials={credentials}
           detail={detail}
           revealCredentials={revealCredentials}
+          resetCredentials={resetCredentials}
+          resetCredentialsBusy={resetCredentialsBusy}
         />
       )
     case 'configuration':
@@ -225,10 +247,14 @@ function AccessTab({
   credentials,
   detail,
   revealCredentials,
+  resetCredentials,
+  resetCredentialsBusy,
 }: {
   credentials: WorkspaceCredentials | null
   detail: WorkspaceDetail
   revealCredentials: () => Promise<void>
+  resetCredentials: () => void
+  resetCredentialsBusy: boolean
 }) {
   return (
     <div className="split-panel">
@@ -248,6 +274,9 @@ function AccessTab({
         </p>
         <button onClick={() => void revealCredentials()} type="button">
           显示凭据
+        </button>
+        <button disabled={resetCredentialsBusy} onClick={resetCredentials} type="button">
+          重置密码
         </button>
       </div>
     </div>

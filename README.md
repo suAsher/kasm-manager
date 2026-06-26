@@ -1,134 +1,64 @@
-# kasm-manager
-// TODO(user): Add simple overview of use/purpose
+# Kasm Manager
 
-## Description
-// TODO(user): An in-depth paragraph about your project and overview of use
+Kasm Manager 是一个部署在 Kubernetes/VKE 内的单管理员控制台，用 CRD 和 Controller 管理 Kasm 工作区，替代手写 Deployment/Service YAML。
 
-## Getting Started
+它负责：
 
-### Prerequisites
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
+- 点击创建 Kasm Workspace，自动生成 Secret、PVC、Deployment、Service、Ingress。
+- 每个实例自动生成独立随机 VNC 凭据，界面只在管理员显式点击时显示。
+- 支持 CPU、内存、GPU、镜像、StorageClass、容量、NodePort、Ingress/TLS、RuntimeClass、节点选择器。
+- 默认保留 PVC；删除工作区不会删除用户数据。
+- 支持停止、启动、重启、重建、重置密码、发现与接管已有实例。
+- 提供标准 Kasm 镜像契约，用 supervisord 管理子进程，健康异常触发容器重启。
 
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
+## 组件
 
-```sh
-make docker-build docker-push IMG=<some-registry>/kasm-manager:tag
+```text
+api/v1alpha1/          CRD 类型：KasmWorkspace、KasmImageTemplate、KasmClusterConfig、KasmAuditEvent
+internal/controller/   Workspace reconcile 与状态投影
+internal/platform/     Kubernetes API 服务层
+internal/server/       管理 API、认证、CSRF、静态前端
+web/                   React 管理台
+images/kasm-standard/  标准 Kasm 镜像 overlay
+charts/kasm-manager/   Helm Chart
+test/e2e/              kind + Playwright E2E
+docs/                  VKE 安装与运维手册
 ```
 
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
+## 本地验证
 
-**Install the CRDs into the cluster:**
+```bash
+export PATH=/Users/ashersu/Desktop/西井/kasm-manager/.tools/go/bin:$PATH
+export GOCACHE=/tmp/kasm-manager-go-cache
 
-```sh
-make install
+go test ./api/... ./cmd ./internal/builders ./internal/diagnostics ./internal/discovery ./internal/metrics ./internal/platform ./internal/security ./internal/server -count=1
+go vet ./cmd ./internal/server ./internal/metrics
+npm --prefix web test -- --run
+npm --prefix web run build
 ```
 
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
+浏览器 E2E 需要 kind、Docker、Helm、kubectl、Playwright 浏览器二进制：
 
-```sh
-make deploy IMG=<some-registry>/kasm-manager:tag
+```bash
+test/e2e/install.sh
+source test-results/e2e/browser-env.sh
+cd web
+npm exec playwright test -- -c ../test/e2e/playwright.config.ts
 ```
 
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
+## VKE 安装
 
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
+见 [docs/install-vke.md](docs/install-vke.md)。
 
-```sh
-kubectl apply -k config/samples/
-```
+## 日常运维
 
->**NOTE**: Ensure that the samples has default values to test it out.
+见 [docs/operations.md](docs/operations.md)。
 
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
+## 安全边界
 
-```sh
-kubectl delete -k config/samples/
-```
-
-**Delete the APIs(CRDs) from the cluster:**
-
-```sh
-make uninstall
-```
-
-**UnDeploy the controller from the cluster:**
-
-```sh
-make undeploy
-```
-
-## Project Distribution
-
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
-
-```sh
-make build-installer IMG=<some-registry>/kasm-manager:tag
-```
-
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
-
-2. Using the installer
-
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
-
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/kasm-manager/<tag or branch>/dist/install.yaml
-```
-
-### By providing a Helm Chart
-
-1. Build the chart using the optional helm plugin
-
-```sh
-kubebuilder edit --plugins=helm/v2-alpha
-```
-
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
-
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
-is manually re-applied afterwards.
-
-## Contributing
-// TODO(user): Add detailed information on how you would like others to contribute to this project
-
-**NOTE:** Run `make help` for more information on all potential `make` targets
-
-More information can be found via the [Kubebuilder Documentation](https://book.kubebuilder.io/introduction.html)
-
-## License
-
-Copyright 2026.
-
-Licensed under the Apache License, Version 2.0 (the "License");
-you may not use this file except in compliance with the License.
-You may obtain a copy of the License at
-
-    http://www.apache.org/licenses/LICENSE-2.0
-
-Unless required by applicable law or agreed to in writing, software
-distributed under the License is distributed on an "AS IS" BASIS,
-WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-See the License for the specific language governing permissions and
-limitations under the License.
+- 仅单管理员登录；所有写 API 需要 session + CSRF。
+- 管理员口令只以 Argon2id hash 形式进入 Kubernetes Secret。
+- Session key 从 Kubernetes Secret 注入，长度至少 32 字节。
+- Workspace 的 VNC 凭据由 Controller 生成并写入实例 Secret，不写入 CRD status 或审计摘要。
+- 发现流程默认只读；只有管理员确认接管且资源版本匹配时才会写入。
+- PVC 删除需要输入 PVC 名称确认。

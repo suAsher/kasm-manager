@@ -2,6 +2,8 @@
 .tools/
 bin/
 coverage.out
+cover.out
+test-results/
 dist/
 !cmd/dist/
 !cmd/dist/index.html
