@@ -205,7 +205,7 @@ func (manager *WorkspaceManager) Credentials(
 	secret := &corev1.Secret{}
 	if err := manager.Client.Get(ctx, types.NamespacedName{
 		Namespace: namespace,
-		Name:      builders.CredentialsSecretName(workspace),
+		Name:      credentialSecretName(workspace),
 	}, secret); err != nil {
 		return WorkspaceCredentials{}, mapClientError(err)
 	}
@@ -415,6 +415,15 @@ func summaryFor(workspace *kasmv1alpha1.KasmWorkspace) WorkspaceSummary {
 func managedForWorkspace(labels map[string]string, workspaceName string) bool {
 	return labels[builders.ManagedByLabel] == builders.ManagedByValue &&
 		labels[builders.WorkspaceLabel] == workspaceName
+}
+
+func credentialSecretName(workspace *kasmv1alpha1.KasmWorkspace) string {
+	if workspace.Spec.Adoption != nil &&
+		workspace.Spec.Adoption.Mode == "ImportCurrent" &&
+		workspace.Spec.Adoption.SourceSecretName != "" {
+		return workspace.Spec.Adoption.SourceSecretName
+	}
+	return builders.CredentialsSecretName(workspace)
 }
 
 func controlledForWorkspace(

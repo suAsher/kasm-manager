@@ -21,6 +21,16 @@ func (r *KasmWorkspaceReconciler) ensureCredentials(
 	ctx context.Context,
 	workspace *kasmv1alpha1.KasmWorkspace,
 ) error {
+	if sourceName := importedCredentialSecretName(workspace); sourceName != "" {
+		secret := &corev1.Secret{}
+		if err := r.Get(ctx, types.NamespacedName{
+			Namespace: workspace.Namespace,
+			Name:      sourceName,
+		}, secret); err != nil {
+			return err
+		}
+		return requireManaged(secret, workspace)
+	}
 	key := types.NamespacedName{
 		Namespace: workspace.Namespace,
 		Name:      builders.CredentialsSecretName(workspace),
@@ -84,6 +94,9 @@ func (r *KasmWorkspaceReconciler) ensureDeployment(
 	ctx context.Context,
 	workspace *kasmv1alpha1.KasmWorkspace,
 ) error {
+	if isImportedWorkspace(workspace) {
+		return r.ensureImportedDeployment(ctx, workspace)
+	}
 	desired := builders.BuildDeployment(
 		workspace,
 		builders.CredentialsSecretName(workspace),
@@ -112,6 +125,10 @@ func (r *KasmWorkspaceReconciler) ensureService(
 	ctx context.Context,
 	workspace *kasmv1alpha1.KasmWorkspace,
 ) error {
+	if isImportedWorkspace(workspace) &&
+		workspace.Spec.Adoption.SourceServiceName != "" {
+		return r.ensureImportedService(ctx, workspace)
+	}
 	desired := builders.BuildService(workspace)
 	existing := &corev1.Service{
 		ObjectMeta: desired.ObjectMeta,
@@ -153,6 +170,10 @@ func (r *KasmWorkspaceReconciler) ensureIngress(
 	ctx context.Context,
 	workspace *kasmv1alpha1.KasmWorkspace,
 ) error {
+	if isImportedWorkspace(workspace) &&
+		workspace.Spec.Adoption.SourceIngressName != "" {
+		return r.ensureImportedIngress(ctx, workspace)
+	}
 	desired := builders.BuildIngress(workspace, workspace.Name)
 	key := types.NamespacedName{Namespace: workspace.Namespace, Name: workspace.Name}
 	if desired == nil {

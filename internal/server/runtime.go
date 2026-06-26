@@ -31,7 +31,7 @@ func ConfigFromEnvironment(
 		address = ":8080"
 	}
 	csrfKey := deriveRuntimeKey(sessionKey, "kasm-manager/csrf/v1")
-	return Config{
+	config := Config{
 		AdminUsername: username,
 		PasswordHash:  passwordHash,
 		Sessions: security.NewSessionManager(
@@ -48,7 +48,11 @@ func ConfigFromEnvironment(
 			time.Now,
 		),
 		Workspaces: workspaces,
-	}, address, nil
+	}
+	if operations, ok := workspaces.(platform.OperationsService); ok {
+		config.Operations = operations
+	}
+	return config, address, nil
 }
 
 func deriveRuntimeKey(key []byte, label string) []byte {

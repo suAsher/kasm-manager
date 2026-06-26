@@ -150,6 +150,12 @@ func TestValidateWorkspaceRejectsInvalidConfiguration(t *testing.T) {
 		{"zero shared memory", func(workspace *KasmWorkspace) {
 			workspace.Spec.PodOptions.ShmSize = resource.Quantity{}
 		}, "/dev/shm size must be greater than zero"},
+		{"unsupported adoption mode", func(workspace *KasmWorkspace) {
+			workspace.Spec.Adoption = &WorkspaceAdoption{Mode: "TakeOver"}
+		}, "unsupported adoption mode"},
+		{"adoption without source Deployment", func(workspace *KasmWorkspace) {
+			workspace.Spec.Adoption = &WorkspaceAdoption{Mode: "ImportCurrent"}
+		}, "source Deployment is required"},
 	}
 
 	for _, test := range tests {

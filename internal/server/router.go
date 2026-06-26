@@ -22,6 +22,7 @@ type Config struct {
 	CSRF          *security.CSRFManager
 	LoginLimiter  *security.LoginLimiter
 	Workspaces    platform.WorkspaceService
+	Operations    platform.OperationsService
 }
 
 func NewRouter(config Config) (http.Handler, error) {
@@ -66,6 +67,39 @@ func NewRouter(config Config) (http.Handler, error) {
 			)
 			router.Get("/{namespace}/{name}/credentials", workspaceHandler.credentials)
 			router.Get("/{namespace}/{name}/logs", workspaceHandler.logs)
+		})
+	}
+	if config.Operations != nil {
+		operationsHandler := operationsHandler{service: config.Operations}
+		router.Group(func(router chi.Router) {
+			router.Use(handler.requireSession)
+			router.Route("/api/templates", func(router chi.Router) {
+				router.Get("/", operationsHandler.listTemplates)
+				router.With(handler.requireCSRF).Post("/", operationsHandler.createTemplate)
+				router.With(handler.requireCSRF).Patch("/{name}", operationsHandler.updateTemplate)
+				router.With(handler.requireCSRF).Delete("/{name}", operationsHandler.deleteTemplate)
+			})
+			router.Route("/api/volumes", func(router chi.Router) {
+				router.Get("/", operationsHandler.listVolumes)
+				router.With(handler.requireCSRF).Patch(
+					"/{namespace}/{name}",
+					operationsHandler.resizeVolume,
+				)
+				router.With(handler.requireCSRF).Delete(
+					"/{namespace}/{name}",
+					operationsHandler.deleteVolume,
+				)
+			})
+			router.Get("/api/discovery", operationsHandler.discovery)
+			router.With(handler.requireCSRF).Post(
+				"/api/discovery/adopt",
+				operationsHandler.adoptionPlan,
+			)
+			router.Get("/api/namespaces", operationsHandler.namespaces)
+			router.Get("/api/cluster/capabilities", operationsHandler.capabilities)
+			router.Get("/api/settings", operationsHandler.getSettings)
+			router.With(handler.requireCSRF).Patch("/api/settings", operationsHandler.updateSettings)
+			router.Get("/api/audit-events", operationsHandler.auditEvents)
 		})
 	}
 	return router, nil

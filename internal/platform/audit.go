@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -34,6 +36,20 @@ func (manager *WorkspaceManager) recordAudit(
 	workspace *kasmv1alpha1.KasmWorkspace,
 	summary map[string]string,
 ) error {
+	return manager.recordObjectAudit(
+		ctx,
+		action,
+		auditReferenceFor(workspace, "KasmWorkspace"),
+		summary,
+	)
+}
+
+func (manager *WorkspaceManager) recordObjectAudit(
+	ctx context.Context,
+	action string,
+	reference kasmv1alpha1.AuditObjectReference,
+	summary map[string]string,
+) error {
 	actor, _ := ctx.Value(actorContextKey).(string)
 	if actor == "" {
 		actor = "system"
@@ -52,13 +68,7 @@ func (manager *WorkspaceManager) recordAudit(
 			Actor:     actor,
 			Timestamp: metav1.NewTime(now),
 			Action:    action,
-			Object: kasmv1alpha1.AuditObjectReference{
-				APIVersion: kasmv1alpha1.GroupVersion.String(),
-				Kind:       "KasmWorkspace",
-				Namespace:  workspace.Namespace,
-				Name:       workspace.Name,
-				UID:        string(workspace.UID),
-			},
+			Object:    reference,
 			RequestID: requestID,
 			Result:    "success",
 			Summary:   cloneSummary(summary),
@@ -68,6 +78,70 @@ func (manager *WorkspaceManager) recordAudit(
 		return fmt.Errorf("create audit event: %w", err)
 	}
 	return nil
+}
+
+func auditReferenceFor(
+	object metav1.Object,
+	kind string,
+) kasmv1alpha1.AuditObjectReference {
+	apiVersion := "v1"
+	if kind == "KasmWorkspace" ||
+		kind == "KasmImageTemplate" ||
+		kind == "KasmClusterConfig" {
+		apiVersion = kasmv1alpha1.GroupVersion.String()
+	}
+	return kasmv1alpha1.AuditObjectReference{
+		APIVersion: apiVersion,
+		Kind:       kind,
+		Namespace:  object.GetNamespace(),
+		Name:       object.GetName(),
+		UID:        string(object.GetUID()),
+	}
+}
+
+func (manager *WorkspaceManager) ListAuditEvents(
+	ctx context.Context,
+	limit int,
+) ([]kasmv1alpha1.KasmAuditEvent, error) {
+	list := &kasmv1alpha1.KasmAuditEventList{}
+	if err := manager.Client.List(ctx, list); err != nil {
+		return nil, mapClientError(err)
+	}
+	sort.Slice(list.Items, func(left, right int) bool {
+		return list.Items[left].Spec.Timestamp.After(
+			list.Items[right].Spec.Timestamp.Time,
+		)
+	})
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	if len(list.Items) > limit {
+		list.Items = list.Items[:limit]
+	}
+	events := make([]kasmv1alpha1.KasmAuditEvent, len(list.Items))
+	for index := range list.Items {
+		events[index] = *list.Items[index].DeepCopy()
+		events[index].Spec.Summary = redactAuditSummary(events[index].Spec.Summary)
+	}
+	return events, nil
+}
+
+func redactAuditSummary(summary map[string]string) map[string]string {
+	redacted := cloneSummary(summary)
+	for key := range redacted {
+		upperKey := strings.ToUpper(key)
+		if strings.Contains(upperKey, "PASSWORD") ||
+			strings.Contains(upperKey, "TOKEN") ||
+			strings.Contains(upperKey, "SECRET") ||
+			strings.Contains(upperKey, "API_KEY") ||
+			strings.Contains(upperKey, "VNC_PW") {
+			redacted[key] = "[REDACTED]"
+		}
+	}
+	return redacted
 }
 
 func (manager *WorkspaceManager) now() time.Time {

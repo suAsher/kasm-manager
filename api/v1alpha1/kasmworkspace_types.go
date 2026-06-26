@@ -107,6 +107,9 @@ type WorkspacePodOptions struct {
 type WorkspaceAdoption struct {
 	Mode                 string `json:"mode,omitempty"`
 	SourceDeploymentName string `json:"sourceDeploymentName,omitempty"`
+	SourceServiceName    string `json:"sourceServiceName,omitempty"`
+	SourceIngressName    string `json:"sourceIngressName,omitempty"`
+	SourceSecretName     string `json:"sourceSecretName,omitempty"`
 }
 
 // KasmWorkspaceSpec defines the desired state of KasmWorkspace

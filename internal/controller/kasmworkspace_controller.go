@@ -48,14 +48,17 @@ type KasmWorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmworkspaces,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmworkspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmworkspaces/finalizers,verbs=update
-// +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmimagetemplates;kasmclusterconfigs,verbs=get;list;watch
+// +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmimagetemplates;kasmclusterconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmauditevents,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=secrets;services;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create
-// +kubebuilder:rbac:groups="",resources=pods;events,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=pods;events;nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=networking.k8s.io,resources=ingresses,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=networking.k8s.io,resources=ingressclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=storage.k8s.io,resources=storageclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=node.k8s.io,resources=runtimeclasses,verbs=get;list;watch
 
 func (r *KasmWorkspaceReconciler) Reconcile(
 	ctx context.Context,
@@ -160,28 +163,40 @@ func (r *KasmWorkspaceReconciler) cleanupRuntimeResources(
 	ctx context.Context,
 	workspace *kasmv1alpha1.KasmWorkspace,
 ) error {
-	objects := []client.Object{
-		&networkingv1.Ingress{},
-		&corev1.Service{},
-		&appsv1.Deployment{},
-		&corev1.Secret{},
+	objects := []struct {
+		object client.Object
+		name   string
+	}{
+		{object: &networkingv1.Ingress{}, name: workspace.Name},
+		{object: &corev1.Service{}, name: workspace.Name},
+		{object: &appsv1.Deployment{}, name: workspace.Name},
+		{object: &corev1.Secret{}, name: builders.CredentialsSecretName(workspace)},
 	}
-	for _, object := range objects {
-		key := types.NamespacedName{Namespace: workspace.Namespace, Name: workspace.Name}
-		if _, ok := object.(*corev1.Secret); ok {
-			key.Name = builders.CredentialsSecretName(workspace)
+	if isImportedWorkspace(workspace) {
+		objects[0].name = workspace.Spec.Adoption.SourceIngressName
+		objects[1].name = workspace.Spec.Adoption.SourceServiceName
+		objects[2].name = workspace.Spec.Adoption.SourceDeploymentName
+		objects[3].name = workspace.Spec.Adoption.SourceSecretName
+	}
+	for _, candidate := range objects {
+		if candidate.name == "" {
+			continue
 		}
-		if err := r.Get(ctx, key, object); err != nil {
+		key := types.NamespacedName{
+			Namespace: workspace.Namespace,
+			Name:      candidate.name,
+		}
+		if err := r.Get(ctx, key, candidate.object); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}
 			return err
 		}
-		if !isManagedByWorkspace(object, workspace) {
+		if !isManagedByWorkspace(candidate.object, workspace) {
 			continue
 		}
-		if err := r.Delete(ctx, object); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete %T %s: %w", object, key.Name, err)
+		if err := r.Delete(ctx, candidate.object); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("delete %T %s: %w", candidate.object, key.Name, err)
 		}
 	}
 	return nil

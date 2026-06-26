@@ -10,7 +10,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
-	"wellspiking.ai/platform/kasm-manager/internal/builders"
 )
 
 func (manager *WorkspaceManager) Action(
@@ -143,7 +142,7 @@ func (manager *WorkspaceManager) resetPassword(
 	secret := &corev1.Secret{}
 	key := types.NamespacedName{
 		Namespace: workspace.Namespace,
-		Name:      builders.CredentialsSecretName(workspace),
+		Name:      credentialSecretName(workspace),
 	}
 	if err := manager.Client.Get(ctx, key, secret); err != nil {
 		return mapClientError(err)

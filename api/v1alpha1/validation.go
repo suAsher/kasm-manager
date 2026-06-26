@@ -52,6 +52,7 @@ func ValidateWorkspace(workspace *KasmWorkspace, limits WorkspaceLimits) error {
 	errs = append(errs, validateAccess(workspace.Spec.Access)...)
 	errs = append(errs, validateEnvironment(workspace.Spec.Env)...)
 	errs = append(errs, validatePodOptions(workspace.Spec.PodOptions)...)
+	errs = append(errs, validateAdoption(workspace.Spec.Adoption)...)
 
 	return errors.Join(errs...)
 }
@@ -226,6 +227,38 @@ func validatePodOptions(options WorkspacePodOptions) []error {
 	}
 	if options.ShmSize.Sign() <= 0 {
 		errs = append(errs, errors.New("/dev/shm size must be greater than zero"))
+	}
+	return errs
+}
+
+func validateAdoption(adoption *WorkspaceAdoption) []error {
+	if adoption == nil {
+		return nil
+	}
+
+	var errs []error
+	if adoption.Mode != "ImportCurrent" {
+		errs = append(errs, fmt.Errorf("unsupported adoption mode %q", adoption.Mode))
+	}
+	if adoption.SourceDeploymentName == "" {
+		errs = append(errs, errors.New("source Deployment is required for imported workspaces"))
+	}
+
+	for _, source := range []struct {
+		label string
+		name  string
+	}{
+		{label: "source Deployment", name: adoption.SourceDeploymentName},
+		{label: "source Service", name: adoption.SourceServiceName},
+		{label: "source Ingress", name: adoption.SourceIngressName},
+		{label: "source Secret", name: adoption.SourceSecretName},
+	} {
+		if source.name == "" {
+			continue
+		}
+		for _, message := range utilvalidation.IsDNS1123Subdomain(source.name) {
+			errs = append(errs, fmt.Errorf("invalid %s name: %s", source.label, message))
+		}
 	}
 	return errs
 }

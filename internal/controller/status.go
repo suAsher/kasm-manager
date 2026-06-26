@@ -88,7 +88,12 @@ func (r *KasmWorkspaceReconciler) projectWorkspaceStatus(
 	}
 
 	service := &corev1.Service{}
-	if err := r.Get(ctx, key, service); err == nil {
+	serviceKey := key
+	if isImportedWorkspace(workspace) &&
+		workspace.Spec.Adoption.SourceServiceName != "" {
+		serviceKey.Name = workspace.Spec.Adoption.SourceServiceName
+	}
+	if err := r.Get(ctx, serviceKey, service); err == nil {
 		if len(service.Spec.Ports) > 0 {
 			status.NodePort = service.Spec.Ports[0].NodePort
 		}

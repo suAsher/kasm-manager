@@ -2,6 +2,8 @@ package server
 
 import (
 	"testing"
+
+	"wellspiking.ai/platform/kasm-manager/internal/platform"
 )
 
 func TestConfigFromEnvironmentRequiresSecrets(t *testing.T) {
@@ -20,7 +22,7 @@ func TestConfigFromEnvironmentBuildsHardenedDefaults(t *testing.T) {
 	}
 	config, address, err := ConfigFromEnvironment(func(key string) string {
 		return values[key]
-	}, nil)
+	}, &platform.WorkspaceManager{})
 	if err != nil {
 		t.Fatalf("ConfigFromEnvironment() error = %v", err)
 	}
@@ -28,7 +30,8 @@ func TestConfigFromEnvironmentBuildsHardenedDefaults(t *testing.T) {
 		config.AdminUsername != "admin" ||
 		config.Sessions == nil ||
 		config.CSRF == nil ||
-		config.LoginLimiter == nil {
+		config.LoginLimiter == nil ||
+		config.Operations == nil {
 		t.Fatalf("runtime config = %#v address=%q", config, address)
 	}
 }
