@@ -166,6 +166,271 @@ h1 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.page-heading,
+.action-bar,
+.filter-bar {
+  align-items: center;
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+}
+
+.action-bar {
+  justify-content: flex-start;
+}
+
+.filter-bar {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  justify-content: flex-start;
+  padding: 14px;
+}
+
+.filter-bar label {
+  color: var(--muted);
+  display: grid;
+  font-size: 12px;
+  font-weight: 700;
+  gap: 4px;
+}
+
+.filter-bar input,
+.filter-bar select {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  min-height: 34px;
+  padding: 6px 8px;
+}
+
+.filter-bar .checkbox-label {
+  align-items: center;
+  color: var(--text);
+  display: flex;
+  flex-direction: row;
+  font-size: 14px;
+}
+
+.primary-link,
+.action-bar button,
+.dense-table button,
+.credential-card button {
+  background: var(--primary);
+  border: 0;
+  border-radius: 9px;
+  color: #ffffff;
+  display: inline-flex;
+  font-weight: 700;
+  padding: 8px 12px;
+  text-decoration: none;
+}
+
+.danger-outline {
+  background: #fef2f2 !important;
+  color: var(--danger) !important;
+}
+
+.danger-button {
+  background: var(--danger);
+  border: 0;
+  border-radius: 9px;
+  color: #ffffff;
+  font-weight: 700;
+  padding: 8px 12px;
+}
+
+.table-panel,
+.detail-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.dense-table {
+  border-collapse: collapse;
+  font-size: 13px;
+  width: 100%;
+}
+
+.dense-table th,
+.dense-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.dense-table th {
+  background: #f8fafc;
+  color: var(--muted);
+  position: sticky;
+  top: 0;
+}
+
+.table-note {
+  color: var(--muted);
+  margin: 0;
+  padding: 18px;
+  text-align: center;
+}
+
+.status-badge {
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 4px 8px;
+}
+
+.status-running {
+  background: #dcfce7;
+  color: var(--running);
+}
+
+.status-stopped {
+  background: #f1f5f9;
+  color: var(--stopped);
+}
+
+.status-pending {
+  background: #fef3c7;
+  color: var(--pending);
+}
+
+.status-degraded {
+  background: #ffedd5;
+  color: var(--degraded);
+}
+
+.status-failed {
+  background: #fee2e2;
+  color: var(--failed);
+}
+
+.tabs {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+}
+
+.tab {
+  background: #e8eef5;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  padding: 8px 12px;
+}
+
+.tab.active {
+  background: var(--primary);
+  color: #ffffff;
+}
+
+.detail-panel {
+  padding: 18px;
+}
+
+.split-panel {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.resource-table {
+  display: grid;
+  gap: 0;
+  margin: 0;
+}
+
+.resource-table div {
+  border-bottom: 1px solid var(--line);
+  display: grid;
+  gap: 16px;
+  grid-template-columns: 160px 1fr;
+  padding: 10px 0;
+}
+
+.resource-table dt {
+  color: var(--muted);
+  font-weight: 700;
+}
+
+.resource-table dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.credential-card,
+.event-card {
+  background: #f8fafc;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.condition-line {
+  margin-top: 10px;
+}
+
+.event-list {
+  display: grid;
+  gap: 12px;
+}
+
+.event-card span {
+  color: var(--muted);
+  display: block;
+  margin-top: 4px;
+}
+
+.event-card p {
+  margin-top: 8px;
+}
+
+.log-view {
+  background: #0f172a;
+  border-radius: 12px;
+  color: #dbeafe;
+  margin: 0;
+  min-height: 180px;
+  overflow: auto;
+  padding: 16px;
+  white-space: pre-wrap;
+}
+
+.dialog-backdrop {
+  align-items: center;
+  background: rgb(15 23 42 / 42%);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  position: fixed;
+  z-index: 20;
+}
+
+.dialog {
+  background: var(--panel);
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  display: grid;
+  gap: 16px;
+  max-width: 420px;
+  padding: 24px;
+  width: calc(100vw - 48px);
+}
+
+.dialog h2 {
+  margin: 0;
+}
+
+.dialog-actions {
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+
 .metric-card,
 .empty-state,
 .login-card {

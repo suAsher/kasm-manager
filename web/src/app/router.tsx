@@ -2,7 +2,10 @@ import { Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom'
 
 import { useAuth } from '../auth/auth-context'
 import { AppShell } from '../layout/AppShell'
+import { DashboardPage } from '../pages/DashboardPage'
 import { LoginPage } from '../pages/LoginPage'
+import { WorkspaceDetailPage } from '../pages/WorkspaceDetailPage'
+import { WorkspacesPage } from '../pages/WorkspacesPage'
 
 function RequireAuth() {
   const auth = useAuth()
@@ -25,37 +28,6 @@ function RequireAuth() {
   )
 }
 
-function DashboardPage() {
-  return (
-    <section className="page-stack">
-      <div>
-        <p className="eyebrow">Kasm Manager</p>
-        <h1>集群概览</h1>
-        <p className="muted">
-          查看整个集群的 Kasm 工作区、资源容量、存储和发现任务。
-        </p>
-      </div>
-      <div className="metric-grid">
-        <article className="metric-card">
-          <span>运行中</span>
-          <strong>--</strong>
-          <small>等待工作区接口数据</small>
-        </article>
-        <article className="metric-card">
-          <span>GPU 可分配</span>
-          <strong>--</strong>
-          <small>来自集群能力接口</small>
-        </article>
-        <article className="metric-card">
-          <span>待处理诊断</span>
-          <strong>--</strong>
-          <small>来自 Kubernetes 事件分类</small>
-        </article>
-      </div>
-    </section>
-  )
-}
-
 function PlaceholderPage({ title }: { title: string }) {
   return (
     <section className="page-stack">
@@ -75,12 +47,9 @@ export function AppRouter() {
       <Route element={<LoginPage />} path="/login" />
       <Route element={<RequireAuth />}>
         <Route element={<DashboardPage />} index />
-        <Route element={<PlaceholderPage title="工作区" />} path="/workspaces" />
+        <Route element={<WorkspacesPage />} path="/workspaces" />
         <Route element={<PlaceholderPage title="创建工作区" />} path="/workspaces/new" />
-        <Route
-          element={<PlaceholderPage title="工作区详情" />}
-          path="/workspaces/:namespace/:name"
-        />
+        <Route element={<WorkspaceDetailPage />} path="/workspaces/:namespace/:name" />
         <Route element={<PlaceholderPage title="镜像模板" />} path="/templates" />
         <Route element={<PlaceholderPage title="持久化卷" />} path="/volumes" />
         <Route element={<PlaceholderPage title="发现与接管" />} path="/discovery" />
