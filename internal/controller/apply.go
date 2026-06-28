@@ -97,10 +97,11 @@ func (r *KasmWorkspaceReconciler) ensureDeployment(
 	if isImportedWorkspace(workspace) {
 		return r.ensureImportedDeployment(ctx, workspace)
 	}
-	desired := builders.BuildDeployment(
+	desired := builders.BuildDeploymentWithOptions(
 		workspace,
 		builders.CredentialsSecretName(workspace),
 		claimNameFor(workspace),
+		builders.DeploymentOptions{PermissionImage: r.PermissionInitImage},
 	)
 	existing := &appsv1.Deployment{
 		ObjectMeta: desired.ObjectMeta,

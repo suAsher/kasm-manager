@@ -2,10 +2,34 @@
 # Ignore everything by default and re-include only needed files
 **
 
-# Re-include Go source files (but not *_test.go)
+# Re-include Go source files
 !**/*.go
-**/*_test.go
 
 # Re-include Go module files
 !go.mod
 !go.sum
+
+# Re-include Go application sources used by Dockerfile
+!api/
+!api/**
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+
+# Re-include frontend sources used by Dockerfile
+!web/
+!web/package.json
+!web/package-lock.json
+!web/index.html
+!web/tsconfig.json
+!web/tsconfig.app.json
+!web/tsconfig.node.json
+!web/vite.config.ts
+!web/src/
+!web/src/**
+
+# Keep test-only files out of the Docker build context
+**/*_test.go
+web/src/**/*.test.ts
+web/src/**/*.test.tsx

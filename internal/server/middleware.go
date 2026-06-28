@@ -96,9 +96,11 @@ func (handler authHandler) requireSession(next http.Handler) http.Handler {
 		}
 		setSessionCookie(
 			writer,
+			handler.config.sessionCookieName(),
 			refreshedToken,
 			refreshedClaims.AbsoluteExpiresAt,
 			handler.config.Sessions.AbsoluteTimeout(),
+			handler.config.cookieSecure(),
 		)
 		contextWithClaims := context.WithValue(
 			request.Context(),
@@ -117,7 +119,7 @@ func (handler authHandler) requireCSRF(next http.Handler) http.Handler {
 			writeError(writer, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 			return
 		}
-		cookie, err := request.Cookie(CSRFCookieName)
+		cookie, err := request.Cookie(handler.config.csrfCookieName())
 		if err != nil || handler.config.CSRF.Verify(
 			claims.ID,
 			request.Header.Get("X-CSRF-Token"),

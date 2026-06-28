@@ -39,3 +39,22 @@ it('logs in and routes to the dashboard', async () => {
 
   expect(await screen.findByRole('heading', { name: '集群概览' })).toBeVisible()
 })
+
+it('routes unauthenticated sessions to login without reloading the page', async () => {
+  server.use(
+    http.get('/api/auth/session', () =>
+      HttpResponse.json(
+        {
+          success: false,
+          error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
+        },
+        { status: 401 },
+      ),
+    ),
+  )
+
+  renderApp('/')
+
+  expect(await screen.findByRole('heading', { name: 'Kasm 管理平台' })).toBeVisible()
+  expect(window.location.pathname).toBe('/login')
+})

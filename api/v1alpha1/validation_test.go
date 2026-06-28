@@ -73,6 +73,27 @@ func TestValidateWorkspaceAcceptsValidConfiguration(t *testing.T) {
 	}
 }
 
+func TestValidateWorkspaceAllowsOmittedCPUAndMemoryResources(t *testing.T) {
+	workspace := validWorkspace()
+	workspace.Spec.Resources.CPURequest = resource.Quantity{}
+	workspace.Spec.Resources.CPULimit = resource.Quantity{}
+	workspace.Spec.Resources.MemoryRequest = resource.Quantity{}
+	workspace.Spec.Resources.MemoryLimit = resource.Quantity{}
+
+	if err := ValidateWorkspace(workspace, DefaultLimits()); err != nil {
+		t.Fatalf("ValidateWorkspace() error = %v", err)
+	}
+}
+
+func TestValidateWorkspaceAcceptsLoadBalancerAccess(t *testing.T) {
+	workspace := validWorkspace()
+	workspace.Spec.Access.Type = AccessTypeLoadBalancer
+
+	if err := ValidateWorkspace(workspace, DefaultLimits()); err != nil {
+		t.Fatalf("ValidateWorkspace() error = %v", err)
+	}
+}
+
 func TestValidateWorkspaceRejectsInvalidConfiguration(t *testing.T) {
 	tests := []struct {
 		name string
@@ -133,7 +154,7 @@ func TestValidateWorkspaceRejectsInvalidConfiguration(t *testing.T) {
 			workspace.Spec.Access.Hostname = "Bad_Host"
 		}, "invalid Ingress hostname"},
 		{"unsupported access type", func(workspace *KasmWorkspace) {
-			workspace.Spec.Access.Type = "LoadBalancer"
+			workspace.Spec.Access.Type = "ExternalName"
 		}, "unsupported access type"},
 		{"invalid environment variable", func(workspace *KasmWorkspace) {
 			workspace.Spec.Env = []corev1.EnvVar{{Name: "BAD=NAME", Value: "value"}}

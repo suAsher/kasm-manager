@@ -42,7 +42,8 @@ const workspaceFinalizer = "kasm.wellspiking.ai/workspace-protection"
 // KasmWorkspaceReconciler reconciles a KasmWorkspace object.
 type KasmWorkspaceReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
+	Scheme              *runtime.Scheme
+	PermissionInitImage string
 }
 
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmworkspaces,verbs=get;list;watch;create;update;patch;delete

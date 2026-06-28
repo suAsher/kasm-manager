@@ -37,6 +37,32 @@ npm --prefix web test -- --run
 npm --prefix web run build
 ```
 
+## 构建并推送 Manager 镜像
+
+默认推送到 `registry.cn-shanghai.aliyuncs.com/ashersu/kasm-manager`，Docker 构建阶段默认使用华为 SWR 基础镜像镜像源、华为 Go proxy、华为 npm 镜像源。
+
+```bash
+docker login registry.cn-shanghai.aliyuncs.com
+
+TAG=v0.1.5 scripts/build-and-push.sh
+```
+
+也可以通过 Makefile：
+
+```bash
+make release-image TAG=v0.1.5
+```
+
+构建成功后脚本会输出对应 Helm 部署命令。常用覆盖项：
+
+```bash
+IMAGE_REPOSITORY=registry.cn-shanghai.aliyuncs.com/ashersu/kasm-manager \
+TAG=v0.1.5 \
+PLATFORM=linux/amd64 \
+PUSH_LATEST=true \
+scripts/build-and-push.sh
+```
+
 浏览器 E2E 需要 kind、Docker、Helm、kubectl、Playwright 浏览器二进制：
 
 ```bash

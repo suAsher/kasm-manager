@@ -3,6 +3,9 @@ package controller
 import (
 	"context"
 	"fmt"
+	"net"
+	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -97,6 +100,18 @@ func (r *KasmWorkspaceReconciler) projectWorkspaceStatus(
 		if len(service.Spec.Ports) > 0 {
 			status.NodePort = service.Spec.Ports[0].NodePort
 		}
+		switch workspace.Spec.Access.Type {
+		case kasmv1alpha1.AccessTypeNodePort:
+			if status.NodePort != 0 {
+				externalNodeAddress, err := r.externalNodeAddress(ctx)
+				if err != nil {
+					return status, err
+				}
+				status.URL = httpsURL(externalNodeAddress, status.NodePort)
+			}
+		case kasmv1alpha1.AccessTypeLoadBalancer:
+			status.URL = httpsURL(loadBalancerHost(service), workspace.Spec.Access.Port)
+		}
 	}
 	if workspace.Spec.Access.Type == kasmv1alpha1.AccessTypeIngress {
 		status.URL = "https://" + workspace.Spec.Access.Hostname
@@ -142,6 +157,40 @@ func (r *KasmWorkspaceReconciler) projectWorkspaceStatus(
 		Message:            message,
 	})
 	return status, nil
+}
+
+func (r *KasmWorkspaceReconciler) externalNodeAddress(ctx context.Context) (string, error) {
+	config := &kasmv1alpha1.KasmClusterConfig{}
+	if err := r.Get(ctx, types.NamespacedName{Name: "cluster"}, config); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", nil
+		}
+		return "", err
+	}
+	return strings.TrimSpace(config.Spec.ExternalNodeAddress), nil
+}
+
+func loadBalancerHost(service *corev1.Service) string {
+	for _, ingress := range service.Status.LoadBalancer.Ingress {
+		if ingress.Hostname != "" {
+			return ingress.Hostname
+		}
+		if ingress.IP != "" {
+			return ingress.IP
+		}
+	}
+	return ""
+}
+
+func httpsURL(host string, port int32) string {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return ""
+	}
+	if port == 0 || port == 443 {
+		return "https://" + host
+	}
+	return "https://" + net.JoinHostPort(host, strconv.FormatInt(int64(port), 10))
 }
 
 func podReady(pod *corev1.Pod) bool {

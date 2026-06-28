@@ -38,6 +38,84 @@ func TestLoginCookieIsHardened(t *testing.T) {
 	}
 }
 
+func TestLoginCookieCanBeConfiguredForPlainHTTP(t *testing.T) {
+	router := testAuthRouter(t, func(config *Config) {
+		config.InsecureCookies = true
+	})
+	login := httptest.NewRequest(
+		http.MethodPost,
+		"/api/auth/login",
+		bytes.NewBufferString(`{"username":"admin","password":"correct-password"}`),
+	)
+	login.Header.Set("Content-Type", "application/json")
+	loginRecorder := httptest.NewRecorder()
+
+	router.ServeHTTP(loginRecorder, login)
+
+	if loginRecorder.Code != http.StatusOK {
+		t.Fatalf("login status = %d body = %s", loginRecorder.Code, loginRecorder.Body.String())
+	}
+	if hasCookie(loginRecorder.Result(), SessionCookieName) {
+		t.Fatal("secure __Host session cookie was set in plain HTTP mode")
+	}
+	sessionCookie := findCookie(t, loginRecorder.Result(), "kasm_session")
+	if sessionCookie.Secure || !sessionCookie.HttpOnly ||
+		sessionCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("plain HTTP session cookie flags = %#v", sessionCookie)
+	}
+
+	sessionRequest := httptest.NewRequest(http.MethodGet, "/api/auth/session", nil)
+	sessionRequest.AddCookie(sessionCookie)
+	sessionRecorder := httptest.NewRecorder()
+	router.ServeHTTP(sessionRecorder, sessionRequest)
+	if sessionRecorder.Code != http.StatusOK {
+		t.Fatalf("session status = %d body=%s", sessionRecorder.Code, sessionRecorder.Body.String())
+	}
+	refreshedSessionCookie := findCookie(t, sessionRecorder.Result(), "kasm_session")
+	if refreshedSessionCookie.Secure {
+		t.Fatalf("refreshed session cookie should be usable over HTTP: %#v", refreshedSessionCookie)
+	}
+
+	csrfRequest := httptest.NewRequest(http.MethodGet, "/api/auth/csrf", nil)
+	csrfRequest.AddCookie(refreshedSessionCookie)
+	csrfRecorder := httptest.NewRecorder()
+	router.ServeHTTP(csrfRecorder, csrfRequest)
+	if csrfRecorder.Code != http.StatusOK {
+		t.Fatalf("CSRF status = %d body=%s", csrfRecorder.Code, csrfRecorder.Body.String())
+	}
+	if hasCookie(csrfRecorder.Result(), CSRFCookieName) {
+		t.Fatal("secure __Host CSRF cookie was set in plain HTTP mode")
+	}
+	csrfCookie := findCookie(t, csrfRecorder.Result(), "kasm_csrf")
+	if csrfCookie.Secure || csrfCookie.HttpOnly {
+		t.Fatalf("plain HTTP CSRF cookie flags = %#v", csrfCookie)
+	}
+
+	var payload struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(csrfRecorder.Body.Bytes(), &payload); err != nil {
+		t.Fatalf("decode CSRF response: %v", err)
+	}
+	logout := httptest.NewRequest(http.MethodPost, "/api/auth/logout", nil)
+	logout.AddCookie(refreshedSessionCookie)
+	logout.AddCookie(csrfCookie)
+	logout.Header.Set("X-CSRF-Token", payload.Data.Token)
+	logoutRecorder := httptest.NewRecorder()
+	router.ServeHTTP(logoutRecorder, logout)
+	if logoutRecorder.Code != http.StatusOK {
+		t.Fatalf("logout status = %d body=%s", logoutRecorder.Code, logoutRecorder.Body.String())
+	}
+	for _, name := range []string{"kasm_session", "kasm_csrf"} {
+		cookie := findCookie(t, logoutRecorder.Result(), name)
+		if cookie.Secure || cookie.MaxAge != -1 {
+			t.Fatalf("clear cookie %s flags = %#v", name, cookie)
+		}
+	}
+}
+
 func TestLoginRejectsTrailingJSON(t *testing.T) {
 	router := testAuthRouter(t)
 	request := httptest.NewRequest(
@@ -284,7 +362,7 @@ func TestClientIPHandlesAddressesWithoutPorts(t *testing.T) {
 	}
 }
 
-func testAuthRouter(t *testing.T) http.Handler {
+func testAuthRouter(t *testing.T, options ...func(*Config)) http.Handler {
 	t.Helper()
 	passwordHash, err := security.HashPassword("correct-password")
 	if err != nil {
@@ -299,13 +377,18 @@ func testAuthRouter(t *testing.T) http.Handler {
 	csrfManager := security.NewCSRFManager([]byte("abcdefghijklmnopqrstuvwxyz123456"))
 	limiter := security.NewLoginLimiter(5, 15*time.Minute, 15*time.Minute, time.Now)
 
-	router, err := NewRouter(Config{
+	config := Config{
 		AdminUsername: "admin",
 		PasswordHash:  passwordHash,
 		Sessions:      sessionManager,
 		CSRF:          csrfManager,
 		LoginLimiter:  limiter,
-	})
+	}
+	for _, option := range options {
+		option(&config)
+	}
+
+	router, err := NewRouter(config)
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
 	}
@@ -350,4 +433,13 @@ func findCookie(t *testing.T, response *http.Response, name string) *http.Cookie
 	}
 	t.Fatalf("cookie %q not found", name)
 	return nil
+}
+
+func hasCookie(response *http.Response, name string) bool {
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == name {
+			return true
+		}
+	}
+	return false
 }

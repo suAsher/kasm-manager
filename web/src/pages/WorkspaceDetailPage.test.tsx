@@ -4,7 +4,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { HttpResponse, http } from 'msw'
 import { setupServer } from 'msw/node'
-import { afterAll, afterEach, beforeAll, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest'
 
 import { App } from '../app/App'
 
@@ -88,6 +88,11 @@ function renderApp(path: string) {
 }
 
 it('reveals credentials explicitly and discards them after leaving the page', async () => {
+  const writeText = vi.fn(() => Promise.resolve())
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  })
   server.use(
     http.get('/api/workspaces', () =>
       HttpResponse.json({
@@ -122,6 +127,12 @@ it('reveals credentials explicitly and discards them after leaving the page', as
 
   await userEvent.click(screen.getByRole('button', { name: '显示凭据' }))
   expect(await screen.findByText('revealed-vnc-value')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: '复制访问地址' }))
+  expect(writeText).toHaveBeenCalledWith('https://203.0.113.10:30901')
+  await userEvent.click(screen.getByRole('button', { name: '复制用户名' }))
+  expect(writeText).toHaveBeenCalledWith('kasm_user')
+  await userEvent.click(screen.getByRole('button', { name: '复制密码' }))
+  expect(writeText).toHaveBeenCalledWith('revealed-vnc-value')
 
   await userEvent.click(screen.getByRole('link', { name: '工作区' }))
   await userEvent.click(await screen.findByRole('link', { name: /browser-1/ }))

@@ -12,11 +12,13 @@ func (workspace *KasmWorkspace) ApplyDefaults() {
 	if workspace.Spec.Image.PullPolicy == "" {
 		workspace.Spec.Image.PullPolicy = corev1.PullIfNotPresent
 	}
-	if workspace.Spec.Storage.StorageClassName == "" {
-		workspace.Spec.Storage.StorageClassName = "ebs-ssd"
-	}
-	if workspace.Spec.Storage.Size.IsZero() {
-		workspace.Spec.Storage.Size = resource.MustParse("20Gi")
+	if workspace.Spec.Storage.Enabled && workspace.Spec.Storage.ExistingClaimName == "" {
+		if workspace.Spec.Storage.StorageClassName == "" {
+			workspace.Spec.Storage.StorageClassName = "ebs-ssd"
+		}
+		if workspace.Spec.Storage.Size.IsZero() {
+			workspace.Spec.Storage.Size = resource.MustParse("20Gi")
+		}
 	}
 	if workspace.Spec.Access.Type == "" {
 		workspace.Spec.Access.Type = AccessTypeNodePort
@@ -26,18 +28,6 @@ func (workspace *KasmWorkspace) ApplyDefaults() {
 	}
 	if workspace.Spec.HealthMode == "" {
 		workspace.Spec.HealthMode = HealthModeCompatible
-	}
-	if workspace.Spec.Resources.CPURequest.IsZero() {
-		workspace.Spec.Resources.CPURequest = resource.MustParse("500m")
-	}
-	if workspace.Spec.Resources.CPULimit.IsZero() {
-		workspace.Spec.Resources.CPULimit = resource.MustParse("2")
-	}
-	if workspace.Spec.Resources.MemoryRequest.IsZero() {
-		workspace.Spec.Resources.MemoryRequest = resource.MustParse("1Gi")
-	}
-	if workspace.Spec.Resources.MemoryLimit.IsZero() {
-		workspace.Spec.Resources.MemoryLimit = resource.MustParse("4Gi")
 	}
 	if workspace.Spec.Resources.GPU.ResourceName == "" {
 		workspace.Spec.Resources.GPU.ResourceName = "nvidia.com/gpu"

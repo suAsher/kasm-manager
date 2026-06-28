@@ -56,6 +56,48 @@ func TestCreateWorkspaceReturnsAcceptedEnvelope(t *testing.T) {
 	}
 }
 
+func TestBatchCreateWorkspaceReturnsAcceptedEnvelope(t *testing.T) {
+	service := &fakeWorkspaceService{}
+	router := testWorkspaceRouter(t, service)
+	body := `{
+	  "metadata":{"namePrefix":"browser","namespace":"team-a","count":3,"startIndex":2},
+	  "spec":{
+	    "image":{"repository":"harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2"},
+	    "resources":{"cpuRequest":"500m","cpuLimit":"2","memoryRequest":"1Gi","memoryLimit":"4Gi","gpu":{"count":0}},
+	    "storage":{"enabled":true,"storageClassName":"ebs-ssd","size":"20Gi"},
+	    "access":{"type":"NodePort","port":6901},
+	    "healthMode":"Compatible",
+	    "podOptions":{"shmSize":"1Gi","homeMountPath":"/home/kasm-user"}
+	  }
+	}`
+
+	request := authenticatedWorkspaceRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/workspaces/batch",
+		body,
+		true,
+	)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusAccepted {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if service.batchCreated.Metadata.NamePrefix != "browser" ||
+		service.batchCreated.Metadata.Namespace != "team-a" ||
+		service.batchCreated.Metadata.Count != 3 ||
+		service.batchCreated.Metadata.StartIndex != 2 {
+		t.Fatalf("batch create request = %#v", service.batchCreated)
+	}
+	if !bytes.Contains(recorder.Body.Bytes(), []byte(`"success":true`)) ||
+		!bytes.Contains(recorder.Body.Bytes(), []byte(`"name":"browser-2"`)) ||
+		!bytes.Contains(recorder.Body.Bytes(), []byte(`"name":"browser-4"`)) {
+		t.Fatalf("response = %s", recorder.Body.String())
+	}
+}
+
 func TestWorkspaceListPassesFilters(t *testing.T) {
 	service := &fakeWorkspaceService{
 		list: []platform.WorkspaceSummary{{
@@ -95,6 +137,7 @@ func TestWorkspacePreviewRendersRedactedYAML(t *testing.T) {
 	router := testWorkspaceRouter(t, service)
 	body := `{
 	  "metadata":{"name":"browser-1","namespace":"team-a"},
+	  "credentials":{"mode":"Custom","password":"shared-password"},
 	  "spec":{
 	    "image":{"repository":"kasmweb/chromium:1.16.0"},
 	    "resources":{"cpuRequest":"500m","cpuLimit":"2","memoryRequest":"1Gi","memoryLimit":"4Gi","gpu":{"count":0}},
@@ -133,6 +176,96 @@ func TestWorkspacePreviewRendersRedactedYAML(t *testing.T) {
 	}
 	if bytes.Contains(recorder.Body.Bytes(), []byte("generated")) {
 		t.Fatalf("preview leaked generated credential material: %s", recorder.Body.String())
+	}
+	if bytes.Contains(recorder.Body.Bytes(), []byte("shared-password")) {
+		t.Fatalf("preview leaked custom credential material: %s", recorder.Body.String())
+	}
+}
+
+func TestWorkspacePreviewUsesConfiguredPermissionInitImage(t *testing.T) {
+	service := &fakeWorkspaceService{}
+	router := testWorkspaceRouterWithConfig(t, Config{
+		PermissionInitImage: "harbor.example.com/library/busybox:1.36",
+		Workspaces:          service,
+	})
+	body := `{
+	  "metadata":{"name":"browser-1","namespace":"team-a"},
+	  "spec":{
+	    "image":{"repository":"kasmweb/chromium:1.16.0"},
+	    "resources":{"cpuRequest":"500m","cpuLimit":"2","memoryRequest":"1Gi","memoryLimit":"4Gi","gpu":{"count":0}},
+	    "storage":{"enabled":true,"storageClassName":"ebs-ssd","size":"20Gi"},
+	    "access":{"type":"NodePort","port":6901},
+	    "healthMode":"Compatible",
+	    "podOptions":{"shmSize":"1Gi","homeMountPath":"/home/kasm-user"}
+	  }
+	}`
+	request := authenticatedWorkspaceRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/workspaces/preview",
+		body,
+		true,
+	)
+	recorder := httptest.NewRecorder()
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	if !bytes.Contains(recorder.Body.Bytes(), []byte("harbor.example.com/library/busybox:1.36")) {
+		t.Fatalf("preview did not use custom permission image: %s", recorder.Body.String())
+	}
+}
+
+func TestWorkspacePreviewOmitsPVCInitContainerWhenStorageDisabled(t *testing.T) {
+	service := &fakeWorkspaceService{}
+	router := testWorkspaceRouter(t, service)
+	body := `{
+	  "metadata":{"name":"browser-1","namespace":"team-a"},
+	  "spec":{
+	    "image":{"repository":"kasmweb/chromium:1.16.0"},
+	    "resources":{"gpu":{"count":0}},
+	    "storage":{"enabled":false},
+	    "access":{"type":"NodePort","port":6901},
+	    "healthMode":"Compatible",
+	    "podOptions":{"shmSize":"1Gi","homeMountPath":"/home/kasm-user"}
+	  }
+	}`
+	request := authenticatedWorkspaceRequest(
+		t,
+		router,
+		http.MethodPost,
+		"/api/workspaces/preview",
+		body,
+		true,
+	)
+	recorder := httptest.NewRecorder()
+
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", recorder.Code, recorder.Body.String())
+	}
+	for _, forbidden := range []string{
+		"kind: PersistentVolumeClaim",
+		"fix-permissions",
+		"docker.io/library/busybox",
+		"claimName: browser-1-data",
+		"storage:",
+		"storageClassName: ebs-ssd",
+		"size:",
+		"cpuRequest:",
+		"cpuLimit:",
+		"memoryRequest:",
+		"memoryLimit:",
+		"limits:",
+		"requests:",
+	} {
+		if bytes.Contains(recorder.Body.Bytes(), []byte(forbidden)) {
+			t.Fatalf("preview contained %q with storage disabled: %s", forbidden, recorder.Body.String())
+		}
 	}
 }
 
@@ -363,23 +496,26 @@ func TestWorkspaceHandlersRejectInvalidActionFilterAndTail(t *testing.T) {
 }
 
 type fakeWorkspaceService struct {
-	created         platform.CreateWorkspaceRequest
-	createCalls     int
-	createErr       error
-	filter          platform.WorkspaceFilter
-	list            []platform.WorkspaceSummary
-	listErr         error
-	action          platform.ActionRequest
-	actionNamespace string
-	actionName      string
-	credentials     platform.WorkspaceCredentials
-	getNamespace    string
-	getName         string
-	updateNamespace string
-	updateName      string
-	deleteNamespace string
-	deleteName      string
-	logOptions      platform.LogOptions
+	created          platform.CreateWorkspaceRequest
+	batchCreated     platform.BatchCreateWorkspaceRequest
+	batchCreateErr   error
+	createCalls      int
+	batchCreateCalls int
+	createErr        error
+	filter           platform.WorkspaceFilter
+	list             []platform.WorkspaceSummary
+	listErr          error
+	action           platform.ActionRequest
+	actionNamespace  string
+	actionName       string
+	credentials      platform.WorkspaceCredentials
+	getNamespace     string
+	getName          string
+	updateNamespace  string
+	updateName       string
+	deleteNamespace  string
+	deleteName       string
+	logOptions       platform.LogOptions
 }
 
 func (service *fakeWorkspaceService) List(
@@ -406,6 +542,32 @@ func (service *fakeWorkspaceService) Create(
 		},
 		Spec: request.Spec,
 	}, nil
+}
+
+func (service *fakeWorkspaceService) BatchCreate(
+	_ context.Context,
+	request platform.BatchCreateWorkspaceRequest,
+) (*platform.BatchCreateWorkspaceResult, error) {
+	service.batchCreateCalls++
+	service.batchCreated = request
+	if service.batchCreateErr != nil {
+		return nil, service.batchCreateErr
+	}
+	startIndex := request.Metadata.StartIndex
+	if startIndex == 0 {
+		startIndex = 1
+	}
+	workspaces := make([]*kasmv1alpha1.KasmWorkspace, 0, request.Metadata.Count)
+	for index := int32(0); index < request.Metadata.Count; index++ {
+		workspaces = append(workspaces, &kasmv1alpha1.KasmWorkspace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      fmt.Sprintf("%s-%d", request.Metadata.NamePrefix, startIndex+index),
+				Namespace: request.Metadata.Namespace,
+			},
+			Spec: request.Spec,
+		})
+	}
+	return &platform.BatchCreateWorkspaceResult{Workspaces: workspaces}, nil
 }
 
 func (service *fakeWorkspaceService) Get(
@@ -482,28 +644,41 @@ func (service *fakeWorkspaceService) Logs(
 
 func testWorkspaceRouter(t *testing.T, service platform.WorkspaceService) http.Handler {
 	t.Helper()
+	return testWorkspaceRouterWithConfig(t, Config{Workspaces: service})
+}
+
+func testWorkspaceRouterWithConfig(t *testing.T, config Config) http.Handler {
+	t.Helper()
 	passwordHash, err := security.HashPassword("correct-password")
 	if err != nil {
 		t.Fatalf("HashPassword() error = %v", err)
 	}
-	router, err := NewRouter(Config{
-		AdminUsername: "admin",
-		PasswordHash:  passwordHash,
-		Sessions: security.NewSessionManager(
+	if config.AdminUsername == "" {
+		config.AdminUsername = "admin"
+	}
+	if config.PasswordHash == "" {
+		config.PasswordHash = passwordHash
+	}
+	if config.Sessions == nil {
+		config.Sessions = security.NewSessionManager(
 			[]byte("01234567890123456789012345678901"),
 			15*time.Minute,
 			8*time.Hour,
 			time.Now,
-		),
-		CSRF: security.NewCSRFManager([]byte("abcdefghijklmnopqrstuvwxyz123456")),
-		LoginLimiter: security.NewLoginLimiter(
+		)
+	}
+	if config.CSRF == nil {
+		config.CSRF = security.NewCSRFManager([]byte("abcdefghijklmnopqrstuvwxyz123456"))
+	}
+	if config.LoginLimiter == nil {
+		config.LoginLimiter = security.NewLoginLimiter(
 			5,
 			15*time.Minute,
 			15*time.Minute,
 			time.Now,
-		),
-		Workspaces: service,
-	})
+		)
+	}
+	router, err := NewRouter(config)
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
 	}

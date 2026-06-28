@@ -348,6 +348,16 @@ it('previews discovery adoption resources and blockers before confirmation', asy
   )
 })
 
+it('requires a target workspace name before previewing discovery adoption', async () => {
+  renderApp('/discovery')
+
+  expect(await screen.findByRole('heading', { name: '发现与接管' })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: '预览接管' }))
+
+  expect(screen.getByText('请先填写目标工作区名称，例如 browser-1')).toBeVisible()
+  expect(discoveryWrites.plan).not.toHaveBeenCalled()
+})
+
 it('renders audit events without password-like summary fields', async () => {
   renderApp('/audit')
 

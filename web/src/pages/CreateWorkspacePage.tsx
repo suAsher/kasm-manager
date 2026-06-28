@@ -4,7 +4,9 @@ import { useNavigate } from 'react-router-dom'
 
 import { ApiError } from '../api/client'
 import {
+  batchCreateWorkspaces,
   createWorkspace,
+  listNamespaces,
   listTemplates,
   listVolumes,
   previewWorkspace,
@@ -14,6 +16,7 @@ import { WizardAccess } from '../features/workspaces/WizardAccess'
 import { WizardAdvanced } from '../features/workspaces/WizardAdvanced'
 import { WizardBasics } from '../features/workspaces/WizardBasics'
 import { WizardCompute } from '../features/workspaces/WizardCompute'
+import { WizardCredentials } from '../features/workspaces/WizardCredentials'
 import { WizardReview } from '../features/workspaces/WizardReview'
 import { WizardStorage } from '../features/workspaces/WizardStorage'
 import { defaultWorkspaceDraft, type WorkspaceDraft } from '../features/workspaces/schema'
@@ -30,6 +33,10 @@ export function CreateWorkspacePage() {
     queryFn: listTemplates,
     queryKey: ['templates'],
   })
+  const namespacesQuery = useQuery({
+    queryFn: listNamespaces,
+    queryKey: ['namespaces'],
+  })
   const volumesQuery = useQuery({
     queryFn: () => listVolumes(draft.metadata.namespace),
     queryKey: ['volumes', draft.metadata.namespace],
@@ -39,11 +46,22 @@ export function CreateWorkspacePage() {
     onSuccess: (payload) => setPreviewYaml(payload.yaml),
   })
   const createMutation = useMutation({
-    mutationFn: createWorkspace,
-    onSuccess: () => navigate(`/workspaces/${draft.metadata.namespace}/${draft.metadata.name}`),
+    mutationFn: submitWorkspaceDraft,
+    onSuccess: (_, submittedDraft) => {
+      if (submittedDraft.batch.enabled) {
+        navigate(`/workspaces?namespace=${encodeURIComponent(submittedDraft.metadata.namespace)}`)
+        return
+      }
+      navigate(
+        `/workspaces/${encodeURIComponent(submittedDraft.metadata.namespace)}/${encodeURIComponent(
+          submittedDraft.metadata.name,
+        )}`,
+      )
+    },
   })
 
   const templates = templatesQuery.data ?? []
+  const namespaces = namespacesQuery.data ?? []
   const volumes = volumesQuery.data ?? []
 
   function updateDraft(nextDraft: WorkspaceDraft, dirtyField?: string) {
@@ -69,7 +87,7 @@ export function CreateWorkspacePage() {
 
   async function handlePreview() {
     setSubmitError('')
-    const payload = await previewMutation.mutateAsync(draft)
+    const payload = await previewMutation.mutateAsync(draftForPreview(draft))
     setPreviewYaml(payload.yaml)
   }
 
@@ -84,7 +102,7 @@ export function CreateWorkspacePage() {
     }
   }
 
-  if (templatesQuery.isLoading || volumesQuery.isLoading) {
+  if (templatesQuery.isLoading || namespacesQuery.isLoading || volumesQuery.isLoading) {
     return (
       <section className="page-stack">
         <div className="empty-state" role="status">
@@ -107,12 +125,14 @@ export function CreateWorkspacePage() {
         <div className="wizard-grid">
           <WizardBasics
             draft={draft}
+            namespaces={namespaces.map((namespace) => ({ name: namespace.name }))}
             onChange={updateDraft}
             templates={templates.map((template) => ({ name: template.metadata.name }))}
           />
           <WizardCompute draft={draft} onChange={updateDraft} />
           <WizardStorage draft={draft} onChange={updateDraft} volumes={volumes} />
           <WizardAccess draft={draft} onChange={updateDraft} />
+          <WizardCredentials draft={draft} onChange={updateDraft} />
           <WizardAdvanced draft={draft} onChange={updateDraft} />
           <WizardReview yaml={previewYaml} />
         </div>
@@ -126,7 +146,11 @@ export function CreateWorkspacePage() {
             {submitError}
           </div>
         ) : null}
-        {showCreateProgress ? <p role="status">正在创建资源…</p> : null}
+        {showCreateProgress ? (
+          <p role="status">
+            {draft.batch.enabled ? `正在批量创建 ${draft.batch.count} 个资源…` : '正在创建资源…'}
+          </p>
+        ) : null}
         <div className="action-bar">
           <button
             className="ghost-button"
@@ -143,6 +167,23 @@ export function CreateWorkspacePage() {
       </form>
     </section>
   )
+}
+
+function submitWorkspaceDraft(draft: WorkspaceDraft) {
+  return draft.batch.enabled ? batchCreateWorkspaces(draft) : createWorkspace(draft)
+}
+
+function draftForPreview(draft: WorkspaceDraft): WorkspaceDraft {
+  if (!draft.batch.enabled) {
+    return draft
+  }
+  return {
+    ...draft,
+    metadata: {
+      ...draft.metadata,
+      name: `${draft.batch.namePrefix}-${draft.batch.startIndex || 1}`,
+    },
+  }
 }
 
 function applyTemplateDefaults(

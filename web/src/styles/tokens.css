@@ -178,6 +178,7 @@ h1 {
 }
 
 .action-bar {
+  flex-wrap: wrap;
   justify-content: flex-start;
 }
 
@@ -218,6 +219,27 @@ h1 {
   font-size: 14px;
 }
 
+.bulk-toolbar {
+  align-items: center;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+}
+
+.bulk-toolbar button {
+  background: var(--primary);
+  border: 0;
+  border-radius: 9px;
+  color: #ffffff;
+  display: inline-flex;
+  font-weight: 700;
+  padding: 8px 12px;
+}
+
 .primary-link,
 .primary-button,
 .action-bar button,
@@ -253,18 +275,27 @@ h1 {
   border: 1px solid var(--line);
   border-radius: 18px;
   box-shadow: var(--shadow);
+}
+
+.table-panel {
+  overflow-x: auto;
+}
+
+.detail-panel {
   overflow: hidden;
 }
 
 .dense-table {
   border-collapse: collapse;
   font-size: 13px;
+  min-width: 1120px;
   width: 100%;
 }
 
 .dense-table th,
 .dense-table td {
   border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
   padding: 10px 12px;
   text-align: left;
   vertical-align: top;
@@ -275,6 +306,41 @@ h1 {
   color: var(--muted);
   position: sticky;
   top: 0;
+}
+
+.long-cell {
+  min-width: 220px;
+}
+
+.select-cell {
+  text-align: center !important;
+  width: 44px;
+}
+
+.selected-row {
+  background: #eef6ff;
+}
+
+.copyable-value {
+  align-items: flex-start;
+  display: inline-flex;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.copyable-value > span:first-child {
+  overflow-wrap: anywhere;
+}
+
+.copy-button {
+  background: #eef4f9 !important;
+  border: 1px solid var(--line) !important;
+  border-radius: 8px !important;
+  color: var(--primary) !important;
+  flex: 0 0 auto;
+  font-size: 12px;
+  font-weight: 800;
+  padding: 4px 8px !important;
 }
 
 .table-note {
@@ -336,6 +402,11 @@ h1 {
   color: #ffffff;
 }
 
+.detail-eyebrow {
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .detail-panel {
   padding: 18px;
 }
@@ -376,6 +447,19 @@ h1 {
   border: 1px solid var(--line);
   border-radius: 14px;
   padding: 16px;
+}
+
+.credential-card {
+  display: grid;
+  gap: 12px;
+}
+
+.credential-line {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+  overflow-wrap: anywhere;
 }
 
 .condition-line {
@@ -538,6 +622,12 @@ h1 {
   font-size: 13px;
   font-weight: 700;
   gap: 6px;
+}
+
+.form-row {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
 .form-panel label:has(input[type='radio']),

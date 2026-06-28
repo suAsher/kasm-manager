@@ -69,7 +69,14 @@ func (handler authHandler) login(writer http.ResponseWriter, request *http.Reque
 		writeError(writer, http.StatusInternalServerError, "SESSION_ERROR", "Could not create session")
 		return
 	}
-	setSessionCookie(writer, token, claims.AbsoluteExpiresAt, handler.config.Sessions.AbsoluteTimeout())
+	setSessionCookie(
+		writer,
+		handler.config.sessionCookieName(),
+		token,
+		claims.AbsoluteExpiresAt,
+		handler.config.Sessions.AbsoluteTimeout(),
+		handler.config.cookieSecure(),
+	)
 	writeSuccess(writer, http.StatusOK, map[string]string{
 		"username": claims.Subject,
 	})
@@ -91,9 +98,11 @@ func (handler authHandler) session(writer http.ResponseWriter, request *http.Req
 	}
 	setSessionCookie(
 		writer,
+		handler.config.sessionCookieName(),
 		refreshedToken,
 		refreshedClaims.AbsoluteExpiresAt,
 		handler.config.Sessions.AbsoluteTimeout(),
+		handler.config.cookieSecure(),
 	)
 	writeSuccess(writer, http.StatusOK, map[string]any{
 		"username":  refreshedClaims.Subject,
@@ -114,10 +123,10 @@ func (handler authHandler) csrf(writer http.ResponseWriter, request *http.Reques
 		return
 	}
 	http.SetCookie(writer, &http.Cookie{
-		Name:     CSRFCookieName,
+		Name:     handler.config.csrfCookieName(),
 		Value:    token,
 		Path:     "/",
-		Secure:   true,
+		Secure:   handler.config.cookieSecure(),
 		HttpOnly: false,
 		SameSite: http.SameSiteStrictMode,
 	})
@@ -131,7 +140,7 @@ func (handler authHandler) logout(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required")
 		return
 	}
-	csrfCookie, err := request.Cookie(CSRFCookieName)
+	csrfCookie, err := request.Cookie(handler.config.csrfCookieName())
 	if err != nil || handler.config.CSRF.Verify(
 		claims.ID,
 		request.Header.Get("X-CSRF-Token"),
@@ -140,15 +149,15 @@ func (handler authHandler) logout(writer http.ResponseWriter, request *http.Requ
 		writeError(writer, http.StatusForbidden, "CSRF_INVALID", "Invalid CSRF token")
 		return
 	}
-	clearCookie(writer, SessionCookieName, true)
-	clearCookie(writer, CSRFCookieName, false)
+	clearCookie(writer, handler.config.sessionCookieName(), handler.config.cookieSecure(), true)
+	clearCookie(writer, handler.config.csrfCookieName(), handler.config.cookieSecure(), false)
 	writeSuccess(writer, http.StatusOK, map[string]bool{"loggedOut": true})
 }
 
 func (handler authHandler) authenticate(
 	request *http.Request,
 ) (string, security.SessionClaims, error) {
-	cookie, err := request.Cookie(SessionCookieName)
+	cookie, err := request.Cookie(handler.config.sessionCookieName())
 	if err != nil || cookie.Value == "" {
 		return "", security.SessionClaims{}, errors.New("session cookie is missing")
 	}
@@ -161,30 +170,32 @@ func (handler authHandler) authenticate(
 
 func setSessionCookie(
 	writer http.ResponseWriter,
+	name string,
 	token string,
 	expiresAt time.Time,
 	absoluteTimeout time.Duration,
+	secure bool,
 ) {
 	http.SetCookie(writer, &http.Cookie{
-		Name:     SessionCookieName,
+		Name:     name,
 		Value:    token,
 		Path:     "/",
 		Expires:  expiresAt,
 		MaxAge:   int(absoluteTimeout.Seconds()),
-		Secure:   true,
+		Secure:   secure,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 	})
 }
 
-func clearCookie(writer http.ResponseWriter, name string, httpOnly bool) {
+func clearCookie(writer http.ResponseWriter, name string, secure bool, httpOnly bool) {
 	http.SetCookie(writer, &http.Cookie{
 		Name:     name,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
-		Secure:   true,
+		Secure:   secure,
 		HttpOnly: httpOnly,
 		SameSite: http.SameSiteStrictMode,
 	})

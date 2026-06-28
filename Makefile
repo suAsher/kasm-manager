@@ -1,5 +1,7 @@
 # Image URL to use all building/pushing image targets
 IMG ?= controller:latest
+IMAGE_REPOSITORY ?= registry.cn-shanghai.aliyuncs.com/ashersu/kasm-manager
+TAG ?= $(shell date +%Y%m%d%H%M%S)
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
 
@@ -139,6 +141,10 @@ docker-build: ## Build docker image with the manager.
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
 	$(CONTAINER_TOOL) push ${IMG}
+
+.PHONY: release-image
+release-image: ## Build and push the manager image using domestic mirrors.
+	IMAGE_REPOSITORY="$(IMAGE_REPOSITORY)" TAG="$(TAG)" DOCKER="$(CONTAINER_TOOL)" scripts/build-and-push.sh
 
 # PLATFORMS defines the target platforms for the manager image be built to provide support to multiple
 # architectures. (i.e. make docker-buildx IMG=myregistry/mypoperator:0.0.1). To use this option you need to:

@@ -117,25 +117,32 @@ func validateState(spec KasmWorkspaceSpec) []error {
 
 func validateResources(resources WorkspaceResources, limits WorkspaceLimits) []error {
 	var errs []error
-	errs = append(errs, validateQuantityRange("CPU request", resources.CPURequest, limits.MinCPU, limits.MaxCPU)...)
-	errs = append(errs, validateQuantityRange("CPU limit", resources.CPULimit, limits.MinCPU, limits.MaxCPU)...)
-	errs = append(errs, validateQuantityRange(
+	errs = append(errs, validateOptionalQuantityRange(
+		"CPU request",
+		resources.CPURequest,
+		limits.MinCPU,
+		limits.MaxCPU,
+	)...)
+	errs = append(errs, validateOptionalQuantityRange("CPU limit", resources.CPULimit, limits.MinCPU, limits.MaxCPU)...)
+	errs = append(errs, validateOptionalQuantityRange(
 		"memory request",
 		resources.MemoryRequest,
 		limits.MinMemory,
 		limits.MaxMemory,
 	)...)
-	errs = append(errs, validateQuantityRange(
+	errs = append(errs, validateOptionalQuantityRange(
 		"memory limit",
 		resources.MemoryLimit,
 		limits.MinMemory,
 		limits.MaxMemory,
 	)...)
 
-	if resources.CPURequest.Cmp(resources.CPULimit) > 0 {
+	if !resources.CPURequest.IsZero() && !resources.CPULimit.IsZero() &&
+		resources.CPURequest.Cmp(resources.CPULimit) > 0 {
 		errs = append(errs, errors.New("CPU request must not exceed limit"))
 	}
-	if resources.MemoryRequest.Cmp(resources.MemoryLimit) > 0 {
+	if !resources.MemoryRequest.IsZero() && !resources.MemoryLimit.IsZero() &&
+		resources.MemoryRequest.Cmp(resources.MemoryLimit) > 0 {
 		errs = append(errs, errors.New("memory request must not exceed limit"))
 	}
 	if resources.GPU.Count < 0 {
@@ -148,6 +155,18 @@ func validateResources(resources WorkspaceResources, limits WorkspaceLimits) []e
 		errs = append(errs, errors.New("GPU resource name is required when GPU count is greater than zero"))
 	}
 	return errs
+}
+
+func validateOptionalQuantityRange(
+	name string,
+	value resource.Quantity,
+	minimum resource.Quantity,
+	maximum resource.Quantity,
+) []error {
+	if value.IsZero() {
+		return nil
+	}
+	return validateQuantityRange(name, value, minimum, maximum)
 }
 
 func validateStorage(storage WorkspaceStorage, limits WorkspaceLimits) []error {
@@ -188,6 +207,7 @@ func validateAccess(access WorkspaceAccess) []error {
 				),
 			)
 		}
+	case AccessTypeLoadBalancer:
 	case AccessTypeIngress:
 		if access.Hostname == "" {
 			errs = append(errs, errors.New("hostname is required for Ingress access"))

@@ -51,12 +51,6 @@ function isWrite(method: string) {
   return !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())
 }
 
-function redirectToLogin(path: string) {
-  if (path !== '/api/auth/login' && window.location.pathname !== '/login') {
-    window.location.assign('/login')
-  }
-}
-
 export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {},
@@ -84,7 +78,6 @@ export async function apiRequest<T>(
 
   if (response.status === 401) {
     clearCSRFToken()
-    redirectToLogin(path)
   }
   if (!response.ok || !envelope.success) {
     throw new ApiError(

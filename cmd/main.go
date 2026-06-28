@@ -43,6 +43,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
+	"wellspiking.ai/platform/kasm-manager/internal/builders"
 	"wellspiking.ai/platform/kasm-manager/internal/controller"
 	"wellspiking.ai/platform/kasm-manager/internal/platform"
 	platformserver "wellspiking.ai/platform/kasm-manager/internal/server"
@@ -187,9 +188,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	permissionInitImage := builders.PermissionImageOrDefault(os.Getenv("PERMISSION_INIT_IMAGE"))
 	if err := (&controller.KasmWorkspaceReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		PermissionInitImage: permissionInitImage,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "kasmworkspace")
 		os.Exit(1)

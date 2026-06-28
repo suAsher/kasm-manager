@@ -1,6 +1,8 @@
 package builders
 
 import (
+	"strings"
+
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -10,12 +12,33 @@ import (
 	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
 )
 
-const permissionImage = "docker.io/library/busybox@sha256:7edf5efe6b86dbf01ccc3c76b32a37e8e23b84e6e154768e241e31446e89f780"
+const DefaultPermissionImage = "docker.io/library/busybox@sha256:7edf5efe6b86dbf01ccc3c76b32a37e8e23b84e6e154768e241e31446e89f780"
+
+type DeploymentOptions struct {
+	PermissionImage string
+}
+
+func PermissionImageOrDefault(image string) string {
+	image = strings.TrimSpace(image)
+	if image == "" {
+		return DefaultPermissionImage
+	}
+	return image
+}
 
 func BuildDeployment(
 	workspace *kasmv1alpha1.KasmWorkspace,
 	secretName string,
 	claimName string,
+) *appsv1.Deployment {
+	return BuildDeploymentWithOptions(workspace, secretName, claimName, DeploymentOptions{})
+}
+
+func BuildDeploymentWithOptions(
+	workspace *kasmv1alpha1.KasmWorkspace,
+	secretName string,
+	claimName string,
+	options DeploymentOptions,
 ) *appsv1.Deployment {
 	labels := labelsFor(workspace)
 	replicas := int32(1)
@@ -47,7 +70,9 @@ func BuildDeployment(
 		)
 	}
 	if claimName != "" {
-		podSpec.InitContainers = []corev1.Container{buildPermissionInitContainer()}
+		podSpec.InitContainers = []corev1.Container{
+			buildPermissionInitContainer(PermissionImageOrDefault(options.PermissionImage)),
+		}
 	}
 	podSpec.Volumes = buildVolumes(workspace, claimName)
 
@@ -95,13 +120,19 @@ func buildWorkspaceContainer(
 	secretName string,
 	claimName string,
 ) corev1.Container {
-	requests := corev1.ResourceList{
-		corev1.ResourceCPU:    workspace.Spec.Resources.CPURequest.DeepCopy(),
-		corev1.ResourceMemory: workspace.Spec.Resources.MemoryRequest.DeepCopy(),
+	requests := corev1.ResourceList{}
+	limits := corev1.ResourceList{}
+	if !workspace.Spec.Resources.CPURequest.IsZero() {
+		requests[corev1.ResourceCPU] = workspace.Spec.Resources.CPURequest.DeepCopy()
 	}
-	limits := corev1.ResourceList{
-		corev1.ResourceCPU:    workspace.Spec.Resources.CPULimit.DeepCopy(),
-		corev1.ResourceMemory: workspace.Spec.Resources.MemoryLimit.DeepCopy(),
+	if !workspace.Spec.Resources.MemoryRequest.IsZero() {
+		requests[corev1.ResourceMemory] = workspace.Spec.Resources.MemoryRequest.DeepCopy()
+	}
+	if !workspace.Spec.Resources.CPULimit.IsZero() {
+		limits[corev1.ResourceCPU] = workspace.Spec.Resources.CPULimit.DeepCopy()
+	}
+	if !workspace.Spec.Resources.MemoryLimit.IsZero() {
+		limits[corev1.ResourceMemory] = workspace.Spec.Resources.MemoryLimit.DeepCopy()
 	}
 	if workspace.Spec.Resources.GPU.Count > 0 {
 		gpu := *resource.NewQuantity(
@@ -164,10 +195,10 @@ func buildWorkspaceContainer(
 	return container
 }
 
-func buildPermissionInitContainer() corev1.Container {
+func buildPermissionInitContainer(image string) corev1.Container {
 	return corev1.Container{
 		Name:    "fix-permissions",
-		Image:   permissionImage,
+		Image:   image,
 		Command: []string{"sh", "-c", "mkdir -p /mnt/data/home /mnt/data/data && chown -R 1000:1000 /mnt/data"},
 		SecurityContext: &corev1.SecurityContext{
 			RunAsUser:                int64Pointer(0),

@@ -16,6 +16,16 @@ export function WizardStorage({
       <h2>存储</h2>
       <label>
         <input
+          checked={draft.storage.mode === 'none'}
+          onChange={() =>
+            onChange({ ...draft, storage: { ...draft.storage, mode: 'none' } }, 'storage.mode')
+          }
+          type="radio"
+        />
+        不使用 PVC（最快）
+      </label>
+      <label>
+        <input
           checked={draft.storage.mode === 'new'}
           onChange={() =>
             onChange({ ...draft, storage: { ...draft.storage, mode: 'new' } }, 'storage.mode')
@@ -64,33 +74,37 @@ export function WizardStorage({
           </select>
         </label>
       ) : null}
-      <label>
-        StorageClass
-        <input
-          onChange={(event) =>
-            onChange(
-              {
-                ...draft,
-                storage: { ...draft.storage, storageClassName: event.target.value },
-              },
-              'storage.storageClassName',
-            )
-          }
-          value={draft.storage.storageClassName}
-        />
-      </label>
-      <label>
-        容量
-        <input
-          onChange={(event) =>
-            onChange(
-              { ...draft, storage: { ...draft.storage, size: event.target.value } },
-              'storage.size',
-            )
-          }
-          value={draft.storage.size}
-        />
-      </label>
+      {draft.storage.mode === 'new' ? (
+        <>
+          <label>
+            StorageClass
+            <input
+              onChange={(event) =>
+                onChange(
+                  {
+                    ...draft,
+                    storage: { ...draft.storage, storageClassName: event.target.value },
+                  },
+                  'storage.storageClassName',
+                )
+              }
+              value={draft.storage.storageClassName}
+            />
+          </label>
+          <label>
+            容量
+            <input
+              onChange={(event) =>
+                onChange(
+                  { ...draft, storage: { ...draft.storage, size: event.target.value } },
+                  'storage.size',
+                )
+              }
+              value={draft.storage.size}
+            />
+          </label>
+        </>
+      ) : null}
     </section>
   )
 }

@@ -11,8 +11,11 @@ import (
 
 func BuildService(workspace *kasmv1alpha1.KasmWorkspace) *corev1.Service {
 	serviceType := corev1.ServiceTypeClusterIP
-	if workspace.Spec.Access.Type == kasmv1alpha1.AccessTypeNodePort {
+	switch workspace.Spec.Access.Type {
+	case kasmv1alpha1.AccessTypeNodePort:
 		serviceType = corev1.ServiceTypeNodePort
+	case kasmv1alpha1.AccessTypeLoadBalancer:
+		serviceType = corev1.ServiceTypeLoadBalancer
 	}
 
 	return &corev1.Service{

@@ -12,8 +12,10 @@ spec:
     repository: {{ .image.repository | quote }}
     pullPolicy: {{ default "IfNotPresent" .image.pullPolicy | quote }}
   healthMode: {{ default "Compatible" .healthMode | quote }}
+{{ if .defaultResources }}
   defaultResources:
-    {{- toYaml .defaultResources | nindent 4 }}
+{{ toYaml .defaultResources | indent 4 }}
+{{ end }}
   defaultStorageSize: {{ .defaultStorageSize | quote }}
   capabilities:
     {{- toYaml .capabilities | nindent 4 }}

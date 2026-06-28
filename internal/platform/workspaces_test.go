@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,6 +26,9 @@ import (
 	"wellspiking.ai/platform/kasm-manager/internal/builders"
 )
 
+const sharedTestCredential = "shared-test-credential"
+const unexpectedRandomModeCredential = "unexpected-random-mode-credential"
+
 func TestWorkspaceManagerCreateCanCreateNamespaceAndAudit(t *testing.T) {
 	k8sClient := newPlatformFakeClient(t)
 	manager := newTestWorkspaceManager(k8sClient, nil)
@@ -43,8 +47,8 @@ func TestWorkspaceManagerCreateCanCreateNamespaceAndAudit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
-	if workspace.Spec.Storage.StorageClassName != "ebs-ssd" ||
-		workspace.Spec.Access.Port != 6901 {
+	if workspace.Spec.Access.Port != 6901 ||
+		workspace.Spec.Storage.StorageClassName != "" {
 		t.Fatalf("defaults were not applied: %#v", workspace.Spec)
 	}
 	namespace := &corev1.Namespace{}
@@ -64,6 +68,204 @@ func TestWorkspaceManagerCreateCanCreateNamespaceAndAudit(t *testing.T) {
 		audit.Spec.Summary["namespaceCreated"] != "true" {
 		t.Fatalf("audit event = %#v", audit.Spec)
 	}
+}
+
+func TestWorkspaceManagerCreateCanUseCustomCredentialPassword(t *testing.T) {
+	k8sClient := newPlatformFakeClient(t)
+	manager := newTestWorkspaceManager(k8sClient, nil)
+
+	workspace, err := manager.Create(
+		WithActor(context.Background(), "admin"),
+		CreateWorkspaceRequest{
+			Metadata: WorkspaceMetadataInput{
+				Name:            "browser-1",
+				Namespace:       "team-a",
+				CreateNamespace: true,
+			},
+			Credentials: WorkspaceCredentialInput{
+				Mode:     CredentialModeCustom,
+				Password: sharedTestCredential,
+			},
+			Spec: kasmv1alpha1.KasmWorkspaceSpec{
+				Image: kasmv1alpha1.ImageSpec{Repository: "example/chromium:latest"},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+
+	secret := &corev1.Secret{}
+	if err := k8sClient.Get(
+		context.Background(),
+		types.NamespacedName{Namespace: "team-a", Name: "browser-1-credentials"},
+		secret,
+	); err != nil {
+		t.Fatalf("get credentials Secret: %v", err)
+	}
+	if secretPassword(secret) != sharedTestCredential {
+		t.Fatalf("secret password = %q", secretPassword(secret))
+	}
+	if !managedForWorkspace(secret.Labels, workspace.Name) {
+		t.Fatalf("secret labels = %#v", secret.Labels)
+	}
+	credentials, err := manager.Credentials(context.Background(), "team-a", "browser-1")
+	if err != nil {
+		t.Fatalf("Credentials() error = %v", err)
+	}
+	if credentials.Password != sharedTestCredential {
+		t.Fatalf("credentials password = %q", credentials.Password)
+	}
+	if strings.Contains(fmt.Sprintf("%#v", workspace.Spec), sharedTestCredential) {
+		t.Fatalf("workspace spec leaked credential: %#v", workspace.Spec)
+	}
+}
+
+func TestWorkspaceManagerBatchCreateCreatesNumberedWorkspaces(t *testing.T) {
+	k8sClient := newPlatformFakeClient(t)
+	manager := newTestWorkspaceManager(k8sClient, nil)
+
+	result, err := manager.BatchCreate(
+		WithActor(context.Background(), "admin"),
+		BatchCreateWorkspaceRequest{
+			Metadata: BatchWorkspaceMetadataInput{
+				NamePrefix:      "browser",
+				Namespace:       "team-a",
+				CreateNamespace: true,
+				Count:           3,
+				StartIndex:      2,
+			},
+			Spec: kasmv1alpha1.KasmWorkspaceSpec{
+				Image: kasmv1alpha1.ImageSpec{Repository: "example/chromium:latest"},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("BatchCreate() error = %v", err)
+	}
+	if len(result.Workspaces) != 3 {
+		t.Fatalf("workspace count = %d", len(result.Workspaces))
+	}
+	for offset, workspace := range result.Workspaces {
+		wantName := fmt.Sprintf("browser-%d", offset+2)
+		if workspace.Name != wantName || workspace.Namespace != "team-a" {
+			t.Fatalf("workspace[%d] = %s/%s", offset, workspace.Namespace, workspace.Name)
+		}
+		stored := &kasmv1alpha1.KasmWorkspace{}
+		if err := k8sClient.Get(
+			context.Background(),
+			types.NamespacedName{Namespace: "team-a", Name: wantName},
+			stored,
+		); err != nil {
+			t.Fatalf("get created workspace %s: %v", wantName, err)
+		}
+	}
+	namespace := &corev1.Namespace{}
+	if err := k8sClient.Get(context.Background(), client.ObjectKey{Name: "team-a"}, namespace); err != nil {
+		t.Fatalf("namespace was not created: %v", err)
+	}
+	audits := &kasmv1alpha1.KasmAuditEventList{}
+	if err := k8sClient.List(context.Background(), audits); err != nil {
+		t.Fatalf("list audit events: %v", err)
+	}
+	if len(audits.Items) != 3 {
+		t.Fatalf("audit event count = %d", len(audits.Items))
+	}
+}
+
+func TestWorkspaceManagerBatchCreateUsesSameCustomPassword(t *testing.T) {
+	k8sClient := newPlatformFakeClient(t)
+	manager := newTestWorkspaceManager(k8sClient, nil)
+
+	result, err := manager.BatchCreate(
+		WithActor(context.Background(), "admin"),
+		BatchCreateWorkspaceRequest{
+			Metadata: BatchWorkspaceMetadataInput{
+				NamePrefix:      "browser",
+				Namespace:       "team-a",
+				CreateNamespace: true,
+				Count:           3,
+				StartIndex:      1,
+			},
+			Credentials: WorkspaceCredentialInput{
+				Mode:     CredentialModeCustom,
+				Password: sharedTestCredential,
+			},
+			Spec: kasmv1alpha1.KasmWorkspaceSpec{
+				Image: kasmv1alpha1.ImageSpec{Repository: "example/chromium:latest"},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("BatchCreate() error = %v", err)
+	}
+	if len(result.Workspaces) != 3 {
+		t.Fatalf("workspace count = %d", len(result.Workspaces))
+	}
+	for index := 1; index <= 3; index++ {
+		secret := &corev1.Secret{}
+		name := fmt.Sprintf("browser-%d-credentials", index)
+		if err := k8sClient.Get(
+			context.Background(),
+			types.NamespacedName{Namespace: "team-a", Name: name},
+			secret,
+		); err != nil {
+			t.Fatalf("get credentials Secret %s: %v", name, err)
+		}
+		if secretPassword(secret) != sharedTestCredential {
+			t.Fatalf("%s password = %q", name, secretPassword(secret))
+		}
+	}
+}
+
+func TestWorkspaceManagerBatchCreateValidatesInput(t *testing.T) {
+	manager := newTestWorkspaceManager(newPlatformFakeClient(t), nil)
+	for _, metadata := range []BatchWorkspaceMetadataInput{
+		{NamePrefix: "", Namespace: "team-a", Count: 1},
+		{NamePrefix: "browser", Namespace: "", Count: 1},
+		{NamePrefix: "browser", Namespace: "team-a", Count: 0},
+		{NamePrefix: "browser", Namespace: "team-a", Count: MaxBatchCreateWorkspaces + 1},
+		{NamePrefix: "browser", Namespace: "team-a", Count: 1, StartIndex: -1},
+	} {
+		_, err := manager.BatchCreate(context.Background(), BatchCreateWorkspaceRequest{
+			Metadata: metadata,
+			Spec: kasmv1alpha1.KasmWorkspaceSpec{
+				Image: kasmv1alpha1.ImageSpec{Repository: "example/chromium:latest"},
+			},
+		})
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("metadata=%#v error=%v", metadata, err)
+		}
+	}
+}
+
+func TestWorkspaceManagerRejectsInvalidCredentialInput(t *testing.T) {
+	manager := newTestWorkspaceManager(newPlatformFakeClient(t), nil)
+	for _, credentials := range []WorkspaceCredentialInput{
+		{Mode: CredentialModeCustom},
+		{Mode: CredentialModeCustom, Password: "short"},
+		{Mode: CredentialModeCustom, Password: invalidCredentialWithControlCharacter()},
+		{Mode: CredentialModeRandom, Password: unexpectedRandomModeCredential},
+		{Mode: WorkspaceCredentialMode("Static"), Password: sharedTestCredential},
+	} {
+		_, err := manager.Create(context.Background(), CreateWorkspaceRequest{
+			Metadata: WorkspaceMetadataInput{
+				Name:      "browser-1",
+				Namespace: "team-a",
+			},
+			Credentials: credentials,
+			Spec: kasmv1alpha1.KasmWorkspaceSpec{
+				Image: kasmv1alpha1.ImageSpec{Repository: "example/chromium:latest"},
+			},
+		})
+		if !errors.Is(err, ErrInvalid) {
+			t.Fatalf("credentials=%#v error=%v", credentials, err)
+		}
+	}
+}
+
+func invalidCredentialWithControlCharacter() string {
+	return "contains" + "\n" + "newline"
 }
 
 func TestWorkspaceManagerListAppliesAllFilters(t *testing.T) {
@@ -621,6 +823,13 @@ func platformWorkspace(namespace, name string) *kasmv1alpha1.KasmWorkspace {
 	}
 	workspace.ApplyDefaults()
 	return workspace
+}
+
+func secretPassword(secret *corev1.Secret) string {
+	if len(secret.Data["VNC_PW"]) > 0 {
+		return string(secret.Data["VNC_PW"])
+	}
+	return secret.StringData["VNC_PW"]
 }
 
 func managedPod(workspace *kasmv1alpha1.KasmWorkspace, name string) *corev1.Pod {

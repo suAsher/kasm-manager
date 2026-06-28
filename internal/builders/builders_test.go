@@ -47,6 +47,46 @@ func TestBuildDeploymentPersistsHomeAndRequestsGPU(t *testing.T) {
 	assertControlledByWorkspace(t, deployment.OwnerReferences, workspace)
 }
 
+func TestBuildDeploymentUsesCustomPermissionInitImage(t *testing.T) {
+	workspace := fixtureWorkspace()
+	image := "harbor.example.com/library/busybox@sha256:abc123"
+
+	deployment := BuildDeploymentWithOptions(
+		workspace,
+		"browser-1-credentials",
+		"browser-1-data",
+		DeploymentOptions{PermissionImage: image},
+	)
+
+	if deployment.Spec.Template.Spec.InitContainers[0].Image != image {
+		t.Fatalf("permission init image = %q", deployment.Spec.Template.Spec.InitContainers[0].Image)
+	}
+}
+
+func TestBuildDeploymentOmitsEmptyCPUAndMemoryResources(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.Resources.CPURequest = resource.Quantity{}
+	workspace.Spec.Resources.CPULimit = resource.Quantity{}
+	workspace.Spec.Resources.MemoryRequest = resource.Quantity{}
+	workspace.Spec.Resources.MemoryLimit = resource.Quantity{}
+
+	deployment := BuildDeployment(workspace, "browser-1-credentials", "")
+	container := deployment.Spec.Template.Spec.Containers[0]
+
+	if _, ok := container.Resources.Requests[corev1.ResourceCPU]; ok {
+		t.Fatalf("CPU request should be omitted: %#v", container.Resources.Requests)
+	}
+	if _, ok := container.Resources.Requests[corev1.ResourceMemory]; ok {
+		t.Fatalf("memory request should be omitted: %#v", container.Resources.Requests)
+	}
+	if _, ok := container.Resources.Limits[corev1.ResourceCPU]; ok {
+		t.Fatalf("CPU limit should be omitted: %#v", container.Resources.Limits)
+	}
+	if _, ok := container.Resources.Limits[corev1.ResourceMemory]; ok {
+		t.Fatalf("memory limit should be omitted: %#v", container.Resources.Limits)
+	}
+}
+
 func TestBuildDeploymentUsesHealthModeSpecificProbes(t *testing.T) {
 	workspace := fixtureWorkspace()
 	workspace.Spec.HealthMode = kasmv1alpha1.HealthModeStandard
@@ -161,6 +201,26 @@ func TestBuildServiceSupportsAutomaticNodePort(t *testing.T) {
 	service := BuildService(workspace)
 
 	if service.Spec.Type != corev1.ServiceTypeNodePort {
+		t.Fatalf("service type = %s", service.Spec.Type)
+	}
+	if service.Spec.Ports[0].NodePort != 0 {
+		t.Fatalf("nodePort = %d", service.Spec.Ports[0].NodePort)
+	}
+	if service.Spec.Ports[0].Port != 6901 ||
+		service.Spec.Ports[0].TargetPort.IntValue() != 6901 {
+		t.Fatalf("ports = %#v", service.Spec.Ports)
+	}
+	assertControlledByWorkspace(t, service.OwnerReferences, workspace)
+}
+
+func TestBuildServiceSupportsLoadBalancer(t *testing.T) {
+	workspace := fixtureWorkspace()
+	workspace.Spec.Access.Type = kasmv1alpha1.AccessTypeLoadBalancer
+	workspace.Spec.Access.NodePort = 0
+
+	service := BuildService(workspace)
+
+	if service.Spec.Type != corev1.ServiceTypeLoadBalancer {
 		t.Fatalf("service type = %s", service.Spec.Type)
 	}
 	if service.Spec.Ports[0].NodePort != 0 {

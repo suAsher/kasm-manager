@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 
 import { ConfirmDialog } from '../components/ConfirmDialog'
+import { CopyButton } from '../components/CopyButton'
 import { ResourceTable } from '../components/ResourceTable'
 import { StatusBadge } from '../components/StatusBadge'
 import { ApiError } from '../api/client'
@@ -97,7 +98,7 @@ export function WorkspaceDetailPage() {
     <section className="page-stack">
       <div className="page-heading">
         <div>
-          <p className="eyebrow">
+          <p className="eyebrow detail-eyebrow">
             {workspace.metadata.namespace} / {workspace.spec?.image?.repository}
           </p>
           <h1>{workspace.metadata.name}</h1>
@@ -263,23 +264,59 @@ function AccessTab({
           { label: '类型', value: detail.workspace.spec?.access?.type },
           { label: '端口', value: detail.workspace.spec?.access?.port },
           { label: 'NodePort', value: detail.workspace.spec?.access?.nodePort },
-          { label: 'URL', value: detail.workspace.status?.url },
+          {
+            label: 'URL',
+            value: (
+              <CopyableDetailValue
+                copyLabel="复制访问地址"
+                value={detail.workspace.status?.url}
+              />
+            ),
+          },
         ]}
       />
       <div className="credential-card">
         <h2>凭据</h2>
-        <p>用户名：{credentials?.username ?? 'kasm_user'}</p>
-        <p>
-          密码：<span>{credentials?.password ?? '••••••••'}</span>
-        </p>
-        <button onClick={() => void revealCredentials()} type="button">
-          显示凭据
-        </button>
-        <button disabled={resetCredentialsBusy} onClick={resetCredentials} type="button">
-          重置密码
-        </button>
+        <div className="credential-line">
+          <span>用户名：{credentials?.username ?? 'kasm_user'}</span>
+          <CopyButton label="复制用户名" value={credentials?.username ?? 'kasm_user'} />
+        </div>
+        <div className="credential-line">
+          <span>
+            密码：<span>{credentials?.password ?? '••••••••'}</span>
+          </span>
+          {credentials?.password ? (
+            <CopyButton label="复制密码" value={credentials.password} />
+          ) : null}
+        </div>
+        <div className="inline-actions">
+          <button onClick={() => void revealCredentials()} type="button">
+            显示凭据
+          </button>
+          <button disabled={resetCredentialsBusy} onClick={resetCredentials} type="button">
+            重置密码
+          </button>
+        </div>
       </div>
     </div>
+  )
+}
+
+function CopyableDetailValue({
+  copyLabel,
+  value,
+}: {
+  copyLabel: string
+  value?: string | number
+}) {
+  if (!value) {
+    return <>—</>
+  }
+  return (
+    <span className="copyable-value">
+      <span title={String(value)}>{value}</span>
+      <CopyButton label={copyLabel} value={value} />
+    </span>
   )
 }
 
@@ -288,7 +325,15 @@ function ConfigurationTab({ detail }: { detail: WorkspaceDetail }) {
   return (
     <ResourceTable
       rows={[
-        { label: '镜像', value: detail.workspace.spec?.image?.repository },
+        {
+          label: '镜像',
+          value: (
+            <CopyableDetailValue
+              copyLabel="复制镜像"
+              value={detail.workspace.spec?.image?.repository}
+            />
+          ),
+        },
         { label: 'CPU', value: `${resources?.cpuRequest ?? '—'} / ${resources?.cpuLimit ?? '—'}` },
         {
           label: '内存',

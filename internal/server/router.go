@@ -12,21 +12,25 @@ import (
 )
 
 const (
-	SessionCookieName = "__Host-kasm_session"
-	CSRFCookieName    = "__Host-kasm_csrf"
+	SessionCookieName         = "__Host-kasm_session"
+	CSRFCookieName            = "__Host-kasm_csrf"
+	insecureSessionCookieName = "kasm_session"
+	insecureCSRFCookieName    = "kasm_csrf"
 )
 
 type Config struct {
-	AdminUsername  string
-	PasswordHash   string
-	Sessions       *security.SessionManager
-	CSRF           *security.CSRFManager
-	HealthCheck    HealthCheck
-	LoginLimiter   *security.LoginLimiter
-	ReadinessCheck HealthCheck
-	StaticAssets   fs.FS
-	Workspaces     platform.WorkspaceService
-	Operations     platform.OperationsService
+	AdminUsername       string
+	PasswordHash        string
+	Sessions            *security.SessionManager
+	CSRF                *security.CSRFManager
+	HealthCheck         HealthCheck
+	LoginLimiter        *security.LoginLimiter
+	ReadinessCheck      HealthCheck
+	StaticAssets        fs.FS
+	InsecureCookies     bool
+	Workspaces          platform.WorkspaceService
+	Operations          platform.OperationsService
+	PermissionInitImage string
 }
 
 func NewRouter(config Config) (http.Handler, error) {
@@ -62,11 +66,15 @@ func NewRouter(config Config) (http.Handler, error) {
 		router.Get("/csrf", handler.csrf)
 	})
 	if config.Workspaces != nil {
-		workspaceHandler := workspaceHandler{service: config.Workspaces}
+		workspaceHandler := workspaceHandler{
+			service:             config.Workspaces,
+			permissionInitImage: config.PermissionInitImage,
+		}
 		router.Route("/api/workspaces", func(router chi.Router) {
 			router.Use(handler.requireSession)
 			router.Get("/", workspaceHandler.list)
 			router.With(handler.requireCSRF).Post("/", workspaceHandler.create)
+			router.With(handler.requireCSRF).Post("/batch", workspaceHandler.batchCreate)
 			router.With(handler.requireCSRF).Post("/preview", workspaceHandler.preview)
 			router.Get("/{namespace}/{name}", workspaceHandler.get)
 			router.With(handler.requireCSRF).Patch("/{namespace}/{name}", workspaceHandler.update)
@@ -116,4 +124,22 @@ func NewRouter(config Config) (http.Handler, error) {
 		router.NotFound(staticHandler(config.StaticAssets).ServeHTTP)
 	}
 	return router, nil
+}
+
+func (config Config) sessionCookieName() string {
+	if config.InsecureCookies {
+		return insecureSessionCookieName
+	}
+	return SessionCookieName
+}
+
+func (config Config) csrfCookieName() string {
+	if config.InsecureCookies {
+		return insecureCSRFCookieName
+	}
+	return CSRFCookieName
+}
+
+func (config Config) cookieSecure() bool {
+	return !config.InsecureCookies
 }

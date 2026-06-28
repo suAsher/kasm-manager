@@ -5,7 +5,7 @@ export type WorkspaceDraft = {
     nodePort?: number
     tlsEnabled: boolean
     tlsSecretName?: string
-    type: 'Ingress' | 'NodePort'
+    type: 'Ingress' | 'LoadBalancer' | 'NodePort'
   }
   advanced: {
     env: Array<{ name: string; value: string }>
@@ -17,6 +17,16 @@ export type WorkspaceDraft = {
     pullPolicy: string
     repository: string
     templateRef?: string
+  }
+  batch: {
+    count: number
+    enabled: boolean
+    namePrefix: string
+    startIndex: number
+  }
+  credentials: {
+    mode: 'custom' | 'random'
+    password: string
   }
   metadata: {
     createNamespace: boolean
@@ -51,20 +61,30 @@ export const defaultWorkspaceDraft: WorkspaceDraft = {
     pullPolicy: 'IfNotPresent',
     repository: '',
   },
+  batch: {
+    count: 1,
+    enabled: false,
+    namePrefix: '',
+    startIndex: 1,
+  },
+  credentials: {
+    mode: 'random',
+    password: '',
+  },
   metadata: {
     createNamespace: false,
     name: '',
     namespace: 'default',
   },
   resources: {
-    cpuLimit: '2',
-    cpuRequest: '500m',
+    cpuLimit: '',
+    cpuRequest: '',
     gpuCount: 0,
-    memoryLimit: '4Gi',
-    memoryRequest: '1Gi',
+    memoryLimit: '',
+    memoryRequest: '',
   },
   storage: {
-    mode: 'new',
+    mode: 'none',
     size: '20Gi',
     storageClassName: 'ebs-ssd',
   },

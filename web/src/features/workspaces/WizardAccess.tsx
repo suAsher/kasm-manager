@@ -30,6 +30,19 @@ export function WizardAccess({
         />
         Ingress
       </label>
+      <label>
+        <input
+          checked={draft.access.type === 'LoadBalancer'}
+          onChange={() =>
+            onChange(
+              { ...draft, access: { ...draft.access, type: 'LoadBalancer' } },
+              'access.type',
+            )
+          }
+          type="radio"
+        />
+        LoadBalancer
+      </label>
       {draft.access.type === 'NodePort' ? (
         <label>
           NodePort
@@ -47,7 +60,7 @@ export function WizardAccess({
             value={draft.access.nodePort ?? ''}
           />
         </label>
-      ) : (
+      ) : draft.access.type === 'Ingress' ? (
         <>
           <label>
             域名
@@ -97,7 +110,7 @@ export function WizardAccess({
             </label>
           ) : null}
         </>
-      )}
+      ) : null}
     </section>
   )
 }

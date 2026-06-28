@@ -21,7 +21,8 @@ import (
 )
 
 type workspaceHandler struct {
-	service platform.WorkspaceService
+	service             platform.WorkspaceService
+	permissionInitImage string
 }
 
 func (handler workspaceHandler) list(writer http.ResponseWriter, request *http.Request) {
@@ -61,6 +62,20 @@ func (handler workspaceHandler) create(writer http.ResponseWriter, request *http
 	writeSuccess(writer, http.StatusAccepted, workspace)
 }
 
+func (handler workspaceHandler) batchCreate(writer http.ResponseWriter, request *http.Request) {
+	var payload platform.BatchCreateWorkspaceRequest
+	if err := decodeJSONBody(writer, request, &payload); err != nil {
+		writeError(writer, http.StatusBadRequest, "INVALID_REQUEST", "Invalid batch workspace request")
+		return
+	}
+	result, err := handler.service.BatchCreate(request.Context(), payload)
+	if err != nil {
+		writePlatformError(writer, err)
+		return
+	}
+	writeSuccess(writer, http.StatusAccepted, result)
+}
+
 func (handler workspaceHandler) preview(writer http.ResponseWriter, request *http.Request) {
 	var payload platform.CreateWorkspaceRequest
 	if err := decodeJSONBody(writer, request, &payload); err != nil {
@@ -83,7 +98,11 @@ func (handler workspaceHandler) preview(writer http.ResponseWriter, request *htt
 		writeError(writer, http.StatusUnprocessableEntity, "INVALID_INPUT", "Invalid input")
 		return
 	}
-	rendered, err := renderWorkspacePreview(workspace)
+	if _, err := platform.NormalizeWorkspaceCredentials(payload.Credentials); err != nil {
+		writeError(writer, http.StatusUnprocessableEntity, "INVALID_INPUT", "Invalid input")
+		return
+	}
+	rendered, err := renderWorkspacePreview(workspace, handler.permissionInitImage)
 	if err != nil {
 		writeError(writer, http.StatusInternalServerError, "PREVIEW_ERROR", "Could not render preview")
 		return
@@ -205,9 +224,15 @@ func (handler workspaceHandler) logs(writer http.ResponseWriter, request *http.R
 	writeSuccess(writer, http.StatusOK, map[string]string{"logs": logs})
 }
 
-func renderWorkspacePreview(workspace *kasmv1alpha1.KasmWorkspace) (string, error) {
+func renderWorkspacePreview(
+	workspace *kasmv1alpha1.KasmWorkspace,
+	permissionInitImage string,
+) (string, error) {
 	credentialName := builders.CredentialsSecretName(workspace)
-	claimName := builders.DataClaimName(workspace)
+	claimName := ""
+	if workspace.Spec.Storage.Enabled {
+		claimName = builders.DataClaimName(workspace)
+	}
 	objects := []any{
 		workspace,
 		builders.BuildSecret(workspace, "[REDACTED]"),
@@ -217,7 +242,12 @@ func renderWorkspacePreview(workspace *kasmv1alpha1.KasmWorkspace) (string, erro
 	}
 	objects = append(
 		objects,
-		builders.BuildDeployment(workspace, credentialName, claimName),
+		builders.BuildDeploymentWithOptions(
+			workspace,
+			credentialName,
+			claimName,
+			builders.DeploymentOptions{PermissionImage: permissionInitImage},
+		),
 		builders.BuildService(workspace),
 	)
 	if ingress := builders.BuildIngress(workspace, workspace.Name); ingress != nil {

@@ -24,9 +24,42 @@ type WorkspaceMetadataInput struct {
 	CreateNamespace bool   `json:"createNamespace,omitempty"`
 }
 
+type WorkspaceCredentialMode string
+
+const (
+	CredentialModeRandom WorkspaceCredentialMode = "Random"
+	CredentialModeCustom WorkspaceCredentialMode = "Custom"
+)
+
+type WorkspaceCredentialInput struct {
+	Mode     WorkspaceCredentialMode `json:"mode,omitempty"`
+	Password string                  `json:"password,omitempty"`
+}
+
+const MaxBatchCreateWorkspaces int32 = 200
+
+type BatchWorkspaceMetadataInput struct {
+	NamePrefix      string `json:"namePrefix"`
+	Namespace       string `json:"namespace"`
+	CreateNamespace bool   `json:"createNamespace,omitempty"`
+	Count           int32  `json:"count"`
+	StartIndex      int32  `json:"startIndex,omitempty"`
+}
+
 type CreateWorkspaceRequest struct {
-	Metadata WorkspaceMetadataInput         `json:"metadata"`
-	Spec     kasmv1alpha1.KasmWorkspaceSpec `json:"spec"`
+	Metadata    WorkspaceMetadataInput         `json:"metadata"`
+	Credentials WorkspaceCredentialInput       `json:"credentials,omitempty"`
+	Spec        kasmv1alpha1.KasmWorkspaceSpec `json:"spec"`
+}
+
+type BatchCreateWorkspaceRequest struct {
+	Metadata    BatchWorkspaceMetadataInput    `json:"metadata"`
+	Credentials WorkspaceCredentialInput       `json:"credentials,omitempty"`
+	Spec        kasmv1alpha1.KasmWorkspaceSpec `json:"spec"`
+}
+
+type BatchCreateWorkspaceResult struct {
+	Workspaces []*kasmv1alpha1.KasmWorkspace `json:"workspaces"`
 }
 
 type UpdateWorkspaceRequest struct {
@@ -112,6 +145,7 @@ func (read PodLogReaderFunc) Read(
 type WorkspaceService interface {
 	List(context.Context, WorkspaceFilter) ([]WorkspaceSummary, error)
 	Create(context.Context, CreateWorkspaceRequest) (*kasmv1alpha1.KasmWorkspace, error)
+	BatchCreate(context.Context, BatchCreateWorkspaceRequest) (*BatchCreateWorkspaceResult, error)
 	Get(context.Context, string, string) (*WorkspaceDetail, error)
 	Update(context.Context, string, string, UpdateWorkspaceRequest) (*kasmv1alpha1.KasmWorkspace, error)
 	Delete(context.Context, string, string) error

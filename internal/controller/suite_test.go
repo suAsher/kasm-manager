@@ -72,8 +72,11 @@ var _ = BeforeSuite(func() {
 	}
 
 	// Retrieve the first found binary directory to allow running tests from IDEs
-	if getFirstFoundEnvTestBinaryDir() != "" {
-		testEnv.BinaryAssetsDirectory = getFirstFoundEnvTestBinaryDir()
+	binaryAssetsDirectory := getFirstFoundEnvTestBinaryDir()
+	if binaryAssetsDirectory != "" {
+		testEnv.BinaryAssetsDirectory = binaryAssetsDirectory
+	} else if os.Getenv("KUBEBUILDER_ASSETS") == "" && !defaultEnvTestAssetsExist() {
+		Skip("envtest binaries not found; run make setup-envtest or set KUBEBUILDER_ASSETS")
 	}
 
 	// cfg is defined in this file globally.
@@ -115,4 +118,13 @@ func getFirstFoundEnvTestBinaryDir() string {
 		}
 	}
 	return ""
+}
+
+func defaultEnvTestAssetsExist() bool {
+	for _, binary := range []string{"etcd", "kube-apiserver", "kubectl"} {
+		if _, err := os.Stat(filepath.Join("/usr", "local", "kubebuilder", "bin", binary)); err != nil {
+			return false
+		}
+	}
+	return true
 }

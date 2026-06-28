@@ -5,6 +5,7 @@ templates:
   - templates/deployment.yaml
   - templates/ingress.yaml
   - templates/rbac.yaml
+  - templates/service.yaml
 tests:
   - it: requires an existing admin secret or explicit generated values
     template: templates/admin-secret.yaml
@@ -38,6 +39,40 @@ tests:
           content:
             name: runtime-cache
             mountPath: /var/cache/kasm-manager
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: COOKIE_SECURE
+            value: "true"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PERMISSION_INIT_IMAGE
+            value: docker.io/library/busybox@sha256:7edf5efe6b86dbf01ccc3c76b32a37e8e23b84e6e154768e241e31446e89f780
+
+  - it: can disable secure cookies for HTTP NodePort deployments
+    template: templates/deployment.yaml
+    set:
+      admin.existingSecret: kasm-manager-admin
+      auth.secureCookies: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: COOKIE_SECURE
+            value: "false"
+
+  - it: renders custom workspace permission init image
+    template: templates/deployment.yaml
+    set:
+      admin.existingSecret: kasm-manager-admin
+      workspace.permissionInitImage: harbor.example.com/library/busybox:1.36
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PERMISSION_INIT_IMAGE
+            value: harbor.example.com/library/busybox:1.36
 
   - it: renders manager image pull secrets for private registries
     template: templates/deployment.yaml
@@ -49,6 +84,36 @@ tests:
           path: spec.template.spec.imagePullSecrets
           content:
             name: harbor-pull
+
+  - it: renders a fixed NodePort manager service
+    template: templates/service.yaml
+    set:
+      service.type: NodePort
+      service.nodePort: 30880
+    asserts:
+      - equal:
+          path: spec.type
+          value: NodePort
+      - equal:
+          path: spec.ports[0].nodePort
+          value: 30880
+
+  - it: renders LoadBalancer manager service options
+    template: templates/service.yaml
+    set:
+      service.type: LoadBalancer
+      service.loadBalancerIP: 203.0.113.10
+      service.loadBalancerSourceRanges[0]: 203.0.113.0/24
+    asserts:
+      - equal:
+          path: spec.type
+          value: LoadBalancer
+      - equal:
+          path: spec.loadBalancerIP
+          value: 203.0.113.10
+      - contains:
+          path: spec.loadBalancerSourceRanges
+          content: 203.0.113.0/24
 
   - it: renders only required ClusterRole permissions
     template: templates/rbac.yaml

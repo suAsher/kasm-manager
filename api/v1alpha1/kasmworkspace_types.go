@@ -32,8 +32,9 @@ const (
 type AccessType string
 
 const (
-	AccessTypeNodePort AccessType = "NodePort"
-	AccessTypeIngress  AccessType = "Ingress"
+	AccessTypeNodePort     AccessType = "NodePort"
+	AccessTypeLoadBalancer AccessType = "LoadBalancer"
+	AccessTypeIngress      AccessType = "Ingress"
 )
 
 type HealthMode string
@@ -66,10 +67,10 @@ type GPUResources struct {
 }
 
 type WorkspaceResources struct {
-	CPURequest    resource.Quantity `json:"cpuRequest,omitempty"`
-	CPULimit      resource.Quantity `json:"cpuLimit,omitempty"`
-	MemoryRequest resource.Quantity `json:"memoryRequest,omitempty"`
-	MemoryLimit   resource.Quantity `json:"memoryLimit,omitempty"`
+	CPURequest    resource.Quantity `json:"cpuRequest,omitempty,omitzero"`
+	CPULimit      resource.Quantity `json:"cpuLimit,omitempty,omitzero"`
+	MemoryRequest resource.Quantity `json:"memoryRequest,omitempty,omitzero"`
+	MemoryLimit   resource.Quantity `json:"memoryLimit,omitempty,omitzero"`
 	GPU           GPUResources      `json:"gpu,omitempty"`
 }
 
@@ -77,7 +78,7 @@ type WorkspaceStorage struct {
 	Enabled           bool              `json:"enabled,omitempty"`
 	ExistingClaimName string            `json:"existingClaimName,omitempty"`
 	StorageClassName  string            `json:"storageClassName,omitempty"`
-	Size              resource.Quantity `json:"size,omitempty"`
+	Size              resource.Quantity `json:"size,omitempty,omitzero"`
 	MountDataPath     bool              `json:"mountDataPath,omitempty"`
 }
 
@@ -118,8 +119,8 @@ type KasmWorkspaceSpec struct {
 	Image        ImageSpec           `json:"image"`
 	TemplateRef  string              `json:"templateRef,omitempty"`
 	DesiredState DesiredState        `json:"desiredState,omitempty"`
-	Resources    WorkspaceResources  `json:"resources,omitempty"`
-	Storage      WorkspaceStorage    `json:"storage,omitempty"`
+	Resources    WorkspaceResources  `json:"resources,omitempty,omitzero"`
+	Storage      WorkspaceStorage    `json:"storage,omitempty,omitzero"`
 	Access       WorkspaceAccess     `json:"access,omitempty"`
 	HealthMode   HealthMode          `json:"healthMode,omitempty"`
 	Env          []corev1.EnvVar     `json:"env,omitempty"`

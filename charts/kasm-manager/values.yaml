@@ -17,6 +17,9 @@ admin:
   passwordHash: ""
   sessionSigningKey: ""
 
+auth:
+  secureCookies: true
+
 leaderElection:
   enabled: true
 
@@ -25,9 +28,16 @@ http:
 
 runtimeCachePath: /var/cache/kasm-manager
 
+workspace:
+  permissionInitImage: docker.io/library/busybox@sha256:7edf5efe6b86dbf01ccc3c76b32a37e8e23b84e6e154768e241e31446e89f780
+
 service:
   type: ClusterIP
   port: 80
+  nodePort: null
+  loadBalancerIP: ""
+  loadBalancerSourceRanges: []
+  annotations: {}
 
 ingress:
   enabled: false
@@ -96,11 +106,7 @@ imageTemplates:
       repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
       pullPolicy: IfNotPresent
     healthMode: Compatible
-    defaultResources:
-      cpuRequest: 500m
-      cpuLimit: "2"
-      memoryRequest: 1Gi
-      memoryLimit: 4Gi
+    defaultResources: {}
     defaultStorageSize: 20Gi
     capabilities:
       - chromium

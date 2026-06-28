@@ -4,9 +4,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
+	"wellspiking.ai/platform/kasm-manager/internal/builders"
 	"wellspiking.ai/platform/kasm-manager/internal/platform"
 	"wellspiking.ai/platform/kasm-manager/internal/security"
 )
@@ -30,10 +32,15 @@ func ConfigFromEnvironment(
 	if address == "" {
 		address = ":8080"
 	}
+	insecureCookies, err := insecureCookiesFromEnvironment(getenv)
+	if err != nil {
+		return Config{}, "", err
+	}
 	csrfKey := deriveRuntimeKey(sessionKey, "kasm-manager/csrf/v1")
 	config := Config{
-		AdminUsername: username,
-		PasswordHash:  passwordHash,
+		AdminUsername:   username,
+		PasswordHash:    passwordHash,
+		InsecureCookies: insecureCookies,
 		Sessions: security.NewSessionManager(
 			sessionKey,
 			15*time.Minute,
@@ -47,12 +54,31 @@ func ConfigFromEnvironment(
 			15*time.Minute,
 			time.Now,
 		),
-		Workspaces: workspaces,
+		Workspaces:          workspaces,
+		PermissionInitImage: builders.PermissionImageOrDefault(getenv("PERMISSION_INIT_IMAGE")),
 	}
 	if operations, ok := workspaces.(platform.OperationsService); ok {
 		config.Operations = operations
 	}
 	return config, address, nil
+}
+
+func insecureCookiesFromEnvironment(getenv func(string) string) (bool, error) {
+	if value := strings.TrimSpace(getenv("COOKIE_SECURE")); value != "" {
+		secure, err := strconv.ParseBool(value)
+		if err != nil {
+			return false, fmt.Errorf("COOKIE_SECURE must be true or false")
+		}
+		return !secure, nil
+	}
+	if value := strings.TrimSpace(getenv("INSECURE_COOKIES")); value != "" {
+		insecure, err := strconv.ParseBool(value)
+		if err != nil {
+			return false, fmt.Errorf("INSECURE_COOKIES must be true or false")
+		}
+		return insecure, nil
+	}
+	return false, nil
 }
 
 func deriveRuntimeKey(key []byte, label string) []byte {

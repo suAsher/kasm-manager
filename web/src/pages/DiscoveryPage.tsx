@@ -12,6 +12,7 @@ export function DiscoveryPage() {
   const [plan, setPlan] = useState<AdoptionPlan | null>(null)
   const [selected, setSelected] = useState<DiscoveryResult | null>(null)
   const [targetName, setTargetName] = useState('')
+  const [targetNameError, setTargetNameError] = useState('')
   const query = useQuery({ queryFn: () => discoverWorkloads(), queryKey: ['ops', 'discovery'] })
   const planMutation = useMutation({
     mutationFn: adoptionPlan,
@@ -28,12 +29,19 @@ export function DiscoveryPage() {
     if (!deployment || !namespace) {
       return
     }
+    const normalizedTargetName = targetName.trim()
+    if (!normalizedTargetName) {
+      setPlan(null)
+      setTargetNameError('请先填写目标工作区名称，例如 browser-1')
+      return
+    }
+    setTargetNameError('')
     setSelected(result)
     await planMutation.mutateAsync({
       confirm: false,
       deployment,
       namespace,
-      targetName,
+      targetName: normalizedTargetName,
     })
   }
 
@@ -43,12 +51,18 @@ export function DiscoveryPage() {
     if (!deployment || !namespace || !plan?.resources) {
       return
     }
+    const normalizedTargetName = targetName.trim()
+    if (!normalizedTargetName) {
+      setTargetNameError('请先填写目标工作区名称，例如 browser-1')
+      return
+    }
+    setTargetNameError('')
     await planMutation.mutateAsync({
       confirm: true,
       deployment,
       expectedState: plan.resources,
       namespace,
-      targetName,
+      targetName: normalizedTargetName,
     })
   }
 
@@ -61,8 +75,20 @@ export function DiscoveryPage() {
       </div>
       <label className="filter-bar">
         目标工作区名称
-        <input onChange={(event) => setTargetName(event.target.value)} value={targetName} />
+        <input
+          onChange={(event) => {
+            setTargetName(event.target.value)
+            setTargetNameError('')
+          }}
+          placeholder="browser-1"
+          value={targetName}
+        />
       </label>
+      {targetNameError ? (
+        <div className="form-error" role="alert">
+          {targetNameError}
+        </div>
+      ) : null}
       <div className="table-panel">
         <table className="dense-table">
           <thead>

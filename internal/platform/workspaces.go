@@ -26,6 +26,9 @@ type WorkspaceManager struct {
 	PasswordGenerator func() (string, error)
 }
 
+const credentialSourceAnnotation = "kasm.wellspiking.ai/credential-source"
+const credentialSourceCustomCreate = "custom-create"
+
 func (manager *WorkspaceManager) List(
 	ctx context.Context,
 	filter WorkspaceFilter,
@@ -78,6 +81,10 @@ func (manager *WorkspaceManager) Create(
 	if err := kasmv1alpha1.ValidateWorkspace(workspace, kasmv1alpha1.DefaultLimits()); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
+	credentials, err := NormalizeWorkspaceCredentials(request.Credentials)
+	if err != nil {
+		return nil, err
+	}
 
 	namespaceCreated, err := manager.ensureNamespace(
 		ctx,
@@ -87,7 +94,17 @@ func (manager *WorkspaceManager) Create(
 	if err != nil {
 		return nil, err
 	}
+	credentialSecretCreated := false
+	if credentials.Mode == CredentialModeCustom {
+		if err := manager.createCustomCredentialSecret(ctx, workspace, credentials.Password); err != nil {
+			return nil, err
+		}
+		credentialSecretCreated = true
+	}
 	if err := manager.Client.Create(ctx, workspace); err != nil {
+		if credentialSecretCreated {
+			_ = manager.deleteCreatedCredentialSecret(ctx, workspace)
+		}
 		return nil, mapClientError(err)
 	}
 	if err := manager.recordAudit(ctx, "workspace.create", workspace, map[string]string{
@@ -96,6 +113,73 @@ func (manager *WorkspaceManager) Create(
 		return nil, err
 	}
 	return workspace.DeepCopy(), nil
+}
+
+func (manager *WorkspaceManager) BatchCreate(
+	ctx context.Context,
+	request BatchCreateWorkspaceRequest,
+) (*BatchCreateWorkspaceResult, error) {
+	metadata := request.Metadata
+	if metadata.NamePrefix == "" || metadata.Namespace == "" {
+		return nil, fmt.Errorf("%w: workspace name prefix and namespace are required", ErrInvalid)
+	}
+	if metadata.Count < 1 || metadata.Count > MaxBatchCreateWorkspaces {
+		return nil, fmt.Errorf(
+			"%w: batch count must be between 1 and %d",
+			ErrInvalid,
+			MaxBatchCreateWorkspaces,
+		)
+	}
+	startIndex := metadata.StartIndex
+	if startIndex == 0 {
+		startIndex = 1
+	}
+	if startIndex < 0 {
+		return nil, fmt.Errorf("%w: batch start index must be non-negative", ErrInvalid)
+	}
+	if _, err := NormalizeWorkspaceCredentials(request.Credentials); err != nil {
+		return nil, err
+	}
+
+	names := make([]string, 0, metadata.Count)
+	for offset := int32(0); offset < metadata.Count; offset++ {
+		name := fmt.Sprintf("%s-%d", metadata.NamePrefix, startIndex+offset)
+		workspace := &kasmv1alpha1.KasmWorkspace{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: kasmv1alpha1.GroupVersion.String(),
+				Kind:       "KasmWorkspace",
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: metadata.Namespace,
+			},
+			Spec: *request.Spec.DeepCopy(),
+		}
+		workspace.ApplyDefaults()
+		if err := kasmv1alpha1.ValidateWorkspace(workspace, kasmv1alpha1.DefaultLimits()); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		names = append(names, name)
+	}
+
+	workspaces := make([]*kasmv1alpha1.KasmWorkspace, 0, len(names))
+	for index, name := range names {
+		createRequest := CreateWorkspaceRequest{
+			Metadata: WorkspaceMetadataInput{
+				Name:            name,
+				Namespace:       metadata.Namespace,
+				CreateNamespace: metadata.CreateNamespace && index == 0,
+			},
+			Credentials: request.Credentials,
+			Spec:        request.Spec,
+		}
+		workspace, err := manager.Create(ctx, createRequest)
+		if err != nil {
+			return nil, err
+		}
+		workspaces = append(workspaces, workspace)
+	}
+	return &BatchCreateWorkspaceResult{Workspaces: workspaces}, nil
 }
 
 func (manager *WorkspaceManager) Get(
@@ -297,6 +381,41 @@ func (manager *WorkspaceManager) getWorkspace(
 	return workspace, nil
 }
 
+func (manager *WorkspaceManager) createCustomCredentialSecret(
+	ctx context.Context,
+	workspace *kasmv1alpha1.KasmWorkspace,
+	password string,
+) error {
+	secret := builders.BuildSecret(workspace, password)
+	secret.OwnerReferences = nil
+	if secret.Annotations == nil {
+		secret.Annotations = map[string]string{}
+	}
+	secret.Annotations[credentialSourceAnnotation] = credentialSourceCustomCreate
+	secret.StringData = nil
+	secret.Data = map[string][]byte{"VNC_PW": []byte(password)}
+	if err := manager.Client.Create(ctx, secret); err != nil {
+		return mapClientError(err)
+	}
+	return nil
+}
+
+func (manager *WorkspaceManager) deleteCreatedCredentialSecret(
+	ctx context.Context,
+	workspace *kasmv1alpha1.KasmWorkspace,
+) error {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      builders.CredentialsSecretName(workspace),
+			Namespace: workspace.Namespace,
+		},
+	}
+	if err := manager.Client.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+		return mapClientError(err)
+	}
+	return nil
+}
+
 func (manager *WorkspaceManager) managedPod(
 	ctx context.Context,
 	workspace *kasmv1alpha1.KasmWorkspace,
@@ -440,7 +559,8 @@ func controlledForWorkspace(
 			return true
 		}
 	}
-	return false
+	return len(object.GetOwnerReferences()) == 0 &&
+		object.GetAnnotations()[credentialSourceAnnotation] == credentialSourceCustomCreate
 }
 
 func podHasContainer(pod *corev1.Pod, name string) bool {

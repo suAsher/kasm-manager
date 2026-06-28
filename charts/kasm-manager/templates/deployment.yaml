@@ -32,8 +32,12 @@ spec:
           env:
             - name: HTTP_BIND_ADDRESS
               value: {{ .Values.http.bindAddress | quote }}
+            - name: COOKIE_SECURE
+              value: {{ .Values.auth.secureCookies | quote }}
             - name: XDG_CACHE_HOME
               value: {{ .Values.runtimeCachePath | quote }}
+            - name: PERMISSION_INIT_IMAGE
+              value: {{ .Values.workspace.permissionInitImage | quote }}
             - name: ADMIN_USERNAME
               valueFrom:
                 secretKeyRef:
