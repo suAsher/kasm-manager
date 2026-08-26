@@ -16,6 +16,8 @@ const DefaultPermissionImage = "docker.io/library/busybox@sha256:7edf5efe6b86dbf
 
 type DeploymentOptions struct {
 	PermissionImage string
+	SharedGPU       kasmv1alpha1.SharedGPUConfig
+	Session         kasmv1alpha1.SessionPolicy
 }
 
 func PermissionImageOrDefault(image string) string {
@@ -53,8 +55,14 @@ func BuildDeploymentWithOptions(
 			RunAsGroup:   int64Pointer(1000),
 			FSGroup:      int64Pointer(1000),
 		},
-		Containers:       []corev1.Container{buildWorkspaceContainer(workspace, secretName, claimName)},
-		NodeSelector:     cloneStringMap(workspace.Spec.Scheduling.NodeSelector),
+		Containers: []corev1.Container{
+			buildWorkspaceContainer(workspace, secretName, claimName, options),
+		},
+		NodeSelector: gpuNodeSelector(
+			workspace.Spec.Resources.GPU,
+			options.SharedGPU,
+			workspace.Spec.Scheduling.NodeSelector,
+		),
 		Tolerations:      append([]corev1.Toleration(nil), workspace.Spec.Scheduling.Tolerations...),
 		ImagePullSecrets: append([]corev1.LocalObjectReference(nil), workspace.Spec.PodOptions.ImagePullSecrets...),
 	}
@@ -119,6 +127,7 @@ func buildWorkspaceContainer(
 	workspace *kasmv1alpha1.KasmWorkspace,
 	secretName string,
 	claimName string,
+	options DeploymentOptions,
 ) corev1.Container {
 	requests := corev1.ResourceList{}
 	limits := corev1.ResourceList{}
@@ -134,14 +143,9 @@ func buildWorkspaceContainer(
 	if !workspace.Spec.Resources.MemoryLimit.IsZero() {
 		limits[corev1.ResourceMemory] = workspace.Spec.Resources.MemoryLimit.DeepCopy()
 	}
-	if workspace.Spec.Resources.GPU.Count > 0 {
-		gpu := *resource.NewQuantity(
-			int64(workspace.Spec.Resources.GPU.Count),
-			resource.DecimalSI,
-		)
-		resourceName := corev1.ResourceName(workspace.Spec.Resources.GPU.ResourceName)
-		requests[resourceName] = gpu.DeepCopy()
-		limits[resourceName] = gpu.DeepCopy()
+	for name, quantity := range gpuResources(workspace.Spec.Resources.GPU, options.SharedGPU) {
+		requests[name] = quantity.DeepCopy()
+		limits[name] = quantity.DeepCopy()
 	}
 
 	startupProbe, readinessProbe, livenessProbe := buildProbes(workspace)
@@ -159,7 +163,11 @@ func buildWorkspaceContainer(
 				LocalObjectReference: corev1.LocalObjectReference{Name: secretName},
 			},
 		}},
-		Env: append([]corev1.EnvVar(nil), workspace.Spec.Env...),
+		Env: mergeEnvironment(
+			gpuEnvironment(workspace.Spec.Resources.GPU, options.SharedGPU),
+			sessionEnvironment(options.Session),
+			workspace.Spec.Env,
+		),
 		Resources: corev1.ResourceRequirements{
 			Requests: requests,
 			Limits:   limits,

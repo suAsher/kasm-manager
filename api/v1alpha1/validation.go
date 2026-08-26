@@ -145,14 +145,37 @@ func validateResources(resources WorkspaceResources, limits WorkspaceLimits) []e
 		resources.MemoryRequest.Cmp(resources.MemoryLimit) > 0 {
 		errs = append(errs, errors.New("memory request must not exceed limit"))
 	}
-	if resources.GPU.Count < 0 {
+	errs = append(errs, validateGPU(resources.GPU, limits)...)
+	return errs
+}
+
+func validateGPU(gpu GPUResources, limits WorkspaceLimits) []error {
+	var errs []error
+	// Checked ahead of the mode switch: a negative count reads as "no GPU" to
+	// EffectiveGPUMode, so it would otherwise slip through unreported.
+	if gpu.Count < 0 {
 		errs = append(errs, errors.New("GPU count must not be negative"))
 	}
-	if limits.MaxGPU > 0 && resources.GPU.Count > limits.MaxGPU {
-		errs = append(errs, fmt.Errorf("GPU count must not exceed %d", limits.MaxGPU))
-	}
-	if resources.GPU.Count > 0 && resources.GPU.ResourceName == "" {
-		errs = append(errs, errors.New("GPU resource name is required when GPU count is greater than zero"))
+
+	switch EffectiveGPUMode(gpu) {
+	case GPUModeNone:
+		return errs
+	case GPUModeExclusive:
+		if limits.MaxGPU > 0 && gpu.Count > limits.MaxGPU {
+			errs = append(errs, fmt.Errorf("GPU count must not exceed %d", limits.MaxGPU))
+		}
+		if gpu.Count > 0 && gpu.ResourceName == "" {
+			errs = append(errs, errors.New("GPU resource name is required when GPU count is greater than zero"))
+		}
+	case GPUModeShared:
+		if gpu.Cores < 0 || gpu.Cores > 100 {
+			errs = append(errs, errors.New("shared GPU cores must be between 0 and 100"))
+		}
+		if gpu.MemoryMiB < 0 {
+			errs = append(errs, errors.New("shared GPU memory must not be negative"))
+		}
+	default:
+		errs = append(errs, fmt.Errorf("unsupported GPU mode %q", gpu.Mode))
 	}
 	return errs
 }
@@ -195,6 +218,10 @@ func validateAccess(access WorkspaceAccess) []error {
 	}
 
 	switch access.Type {
+	case AccessTypePortal:
+		if access.NodePort != 0 {
+			errs = append(errs, errors.New("nodePort must not be set for Portal access"))
+		}
 	case AccessTypeNodePort:
 		if access.NodePort != 0 &&
 			(access.NodePort < defaultNodePortMin || access.NodePort > defaultNodePortMax) {

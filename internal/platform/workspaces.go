@@ -516,18 +516,19 @@ func matchesWorkspaceFilter(
 
 func summaryFor(workspace *kasmv1alpha1.KasmWorkspace) WorkspaceSummary {
 	return WorkspaceSummary{
-		Namespace:    workspace.Namespace,
-		Name:         workspace.Name,
-		DisplayName:  workspace.Spec.DisplayName,
-		Image:        workspace.Spec.Image.Repository,
-		Phase:        workspace.Status.Phase,
-		AccessType:   workspace.Spec.Access.Type,
-		URL:          workspace.Status.URL,
-		NodeName:     workspace.Status.NodeName,
-		NodePort:     workspace.Status.NodePort,
-		RestartCount: workspace.Status.RestartCount,
-		GPU:          workspace.Spec.Resources.GPU,
-		Resources:    workspace.Spec.Resources,
+		AccessLinkExpiresAt: accessLinkExpiry(workspace),
+		Namespace:           workspace.Namespace,
+		Name:                workspace.Name,
+		DisplayName:         workspace.Spec.DisplayName,
+		Image:               workspace.Spec.Image.Repository,
+		Phase:               workspace.Status.Phase,
+		AccessType:          workspace.Spec.Access.Type,
+		URL:                 workspace.Status.URL,
+		NodeName:            workspace.Status.NodeName,
+		NodePort:            workspace.Status.NodePort,
+		RestartCount:        workspace.Status.RestartCount,
+		GPU:                 workspace.Spec.Resources.GPU,
+		Resources:           workspace.Spec.Resources,
 	}
 }
 
@@ -598,4 +599,20 @@ func mapClientError(err error) error {
 	default:
 		return err
 	}
+}
+
+// accessLinkExpiry reads the recorded expiry of the last issued access link. An
+// unparseable or absent value reads as "no link", which is the safe answer: it
+// prompts an operator to issue one rather than to trust a link that may not
+// exist.
+func accessLinkExpiry(workspace *kasmv1alpha1.KasmWorkspace) time.Time {
+	raw := workspace.Annotations[kasmv1alpha1.AccessLinkExpiresAtAnnotation]
+	if raw == "" {
+		return time.Time{}
+	}
+	parsed, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed.UTC()
 }

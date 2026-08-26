@@ -297,10 +297,42 @@ spec:
                     x-kubernetes-int-or-string: true
                   gpu:
                     properties:
+                      cores:
+                        description: |-
+                          Cores is the percentage of a device's compute capacity requested in
+                          Shared mode. Left at zero the cluster default applies.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
                       count:
+                        description: Count is the number of whole devices requested
+                          in Exclusive mode.
                         format: int32
                         type: integer
+                      memoryMiB:
+                        description: |-
+                          MemoryMiB is the device memory requested in Shared mode. Left at zero
+                          the cluster default applies.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      mode:
+                        description: |-
+                          GPUMode selects how a workspace consumes GPU capacity.
+
+                          Exclusive requests whole devices through a standard device plugin resource
+                          such as nvidia.com/gpu. Shared requests a slice of a device through a
+                          GPU-sharing scheduler such as VKE mGPU, which exposes separate compute and
+                          memory resources.
+                        enum:
+                        - None
+                        - Exclusive
+                        - Shared
+                        type: string
                       resourceName:
+                        description: ResourceName is the device plugin resource used
+                          in Exclusive mode.
                         type: string
                     type: object
                   memoryLimit:

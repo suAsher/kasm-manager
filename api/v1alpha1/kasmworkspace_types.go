@@ -32,6 +32,7 @@ const (
 type AccessType string
 
 const (
+	AccessTypePortal       AccessType = "Portal"
 	AccessTypeNodePort     AccessType = "NodePort"
 	AccessTypeLoadBalancer AccessType = "LoadBalancer"
 	AccessTypeIngress      AccessType = "Ingress"
@@ -61,9 +62,40 @@ type ImageSpec struct {
 	PullPolicy corev1.PullPolicy `json:"pullPolicy,omitempty"`
 }
 
+// GPUMode selects how a workspace consumes GPU capacity.
+//
+// Exclusive requests whole devices through a standard device plugin resource
+// such as nvidia.com/gpu. Shared requests a slice of a device through a
+// GPU-sharing scheduler such as VKE mGPU, which exposes separate compute and
+// memory resources.
+type GPUMode string
+
+const (
+	GPUModeNone      GPUMode = "None"
+	GPUModeExclusive GPUMode = "Exclusive"
+	GPUModeShared    GPUMode = "Shared"
+)
+
 type GPUResources struct {
-	Count        int32  `json:"count,omitempty"`
+	// +kubebuilder:validation:Enum=None;Exclusive;Shared
+	Mode GPUMode `json:"mode,omitempty"`
+
+	// Count is the number of whole devices requested in Exclusive mode.
+	Count int32 `json:"count,omitempty"`
+
+	// ResourceName is the device plugin resource used in Exclusive mode.
 	ResourceName string `json:"resourceName,omitempty"`
+
+	// Cores is the percentage of a device's compute capacity requested in
+	// Shared mode. Left at zero the cluster default applies.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:validation:Maximum=100
+	Cores int32 `json:"cores,omitempty"`
+
+	// MemoryMiB is the device memory requested in Shared mode. Left at zero
+	// the cluster default applies.
+	// +kubebuilder:validation:Minimum=0
+	MemoryMiB int32 `json:"memoryMiB,omitempty"`
 }
 
 type WorkspaceResources struct {

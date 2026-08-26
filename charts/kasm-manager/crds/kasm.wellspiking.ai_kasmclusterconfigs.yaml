@@ -61,10 +61,42 @@ spec:
                     x-kubernetes-int-or-string: true
                   gpu:
                     properties:
+                      cores:
+                        description: |-
+                          Cores is the percentage of a device's compute capacity requested in
+                          Shared mode. Left at zero the cluster default applies.
+                        format: int32
+                        maximum: 100
+                        minimum: 0
+                        type: integer
                       count:
+                        description: Count is the number of whole devices requested
+                          in Exclusive mode.
                         format: int32
                         type: integer
+                      memoryMiB:
+                        description: |-
+                          MemoryMiB is the device memory requested in Shared mode. Left at zero
+                          the cluster default applies.
+                        format: int32
+                        minimum: 0
+                        type: integer
+                      mode:
+                        description: |-
+                          GPUMode selects how a workspace consumes GPU capacity.
+
+                          Exclusive requests whole devices through a standard device plugin resource
+                          such as nvidia.com/gpu. Shared requests a slice of a device through a
+                          GPU-sharing scheduler such as VKE mGPU, which exposes separate compute and
+                          memory resources.
+                        enum:
+                        - None
+                        - Exclusive
+                        - Shared
+                        type: string
                       resourceName:
+                        description: ResourceName is the device plugin resource used
+                          in Exclusive mode.
                         type: string
                     type: object
                   memoryLimit:
@@ -154,6 +186,111 @@ spec:
               nodePortMin:
                 format: int32
                 type: integer
+              portal:
+                description: |-
+                  PortalConfig describes the single external entry point that fronts every
+                  workspace, so operators do not have to publish one NodePort per session.
+                properties:
+                  accessLinkTTL:
+                    description: |-
+                      AccessLinkTTL bounds how long a signed workspace access link stays
+                      valid. Left empty a built-in default applies.
+                    type: string
+                  baseURL:
+                    description: |-
+                      BaseURL is the externally reachable origin of the manager, for example
+                      https://118.196.147.103. Workspace URLs are derived from it.
+                    type: string
+                  operatorLinkTTL:
+                    description: |-
+                      OperatorLinkTTL bounds how long a management link stays valid.
+
+                      Separate from AccessLinkTTL because the two carry different power: a
+                      desktop link opens one desktop, while a management link can restart
+                      anybody's session in the namespace. Left empty a built-in default
+                      applies, and a link may be issued for less but never for more.
+                    type: string
+                type: object
+              session:
+                description: |-
+                  SessionPolicy controls how a workspace's VNC server treats concurrent
+                  viewers.
+                properties:
+                  exclusive:
+                    description: |-
+                      Exclusive refuses a second viewer instead of letting several people
+                      share one screen and one mouse. It is what makes a forwarded access link
+                      fail closed rather than silently turning into shared control.
+
+                      Note the failure mode it introduces: a client that vanishes without
+                      closing its connection holds the desktop until that connection is
+                      reaped, and until then the real user is refused. The portal keeps TCP
+                      keepalive aggressive on inbound connections for exactly this reason.
+                    type: boolean
+                  idleTimeout:
+                    description: |-
+                      IdleTimeout disconnects a viewer after this long without keyboard or
+                      mouse input. Off by default: it also disconnects people who are only
+                      watching, which is a worse trade than the stale connections it clears.
+                    type: string
+                type: object
+              sharedGPU:
+                description: |-
+                  SharedGPUConfig describes how a slice of a GPU is requested when a workspace
+                  uses GPUModeShared. The resource names are configurable because they are
+                  specific to the GPU-sharing scheduler in use; on VKE they are provided by the
+                  mGPU addon.
+                properties:
+                  coreResourceName:
+                    description: |-
+                      CoreResourceName carries the compute slice, expressed as a percentage of
+                      one device, for example vke.volcengine.com/mgpu-core.
+                    type: string
+                  defaultCores:
+                    format: int32
+                    type: integer
+                  defaultMemoryMiB:
+                    format: int32
+                    type: integer
+                  driverCapabilities:
+                    description: |-
+                      DriverCapabilities is passed through as NVIDIA_DRIVER_CAPABILITIES. It
+                      must include "graphics" for hardware accelerated OpenGL/WebGL.
+                    type: string
+                  eglCard:
+                    description: |-
+                      EGLCard and RenderDevice enable the image's VirtualGL path. Both must be
+                      set and writable inside the container for hardware 3D to engage; the
+                      image tests them with -w and falls back to software rendering otherwise.
+                    type: string
+                  enabled:
+                    type: boolean
+                  memoryResourceName:
+                    description: |-
+                      MemoryResourceName carries the device memory slice in MiB, for example
+                      vke.volcengine.com/mgpu-memory.
+                    type: string
+                  nodeSelector:
+                    additionalProperties:
+                      type: string
+                    description: NodeSelector pins GPU workspaces to the nodes running
+                      the sharing agent.
+                    type: object
+                  renderDevice:
+                    type: string
+                  visibleDevices:
+                    description: |-
+                      VisibleDevices is passed through as NVIDIA_VISIBLE_DEVICES in Shared
+                      mode only. The mGPU agent leaves the variable empty, and an empty value
+                      makes the container runtime skip mounting the DRM render nodes, so
+                      hardware rendering silently degrades to software without it. Setting it
+                      does not widen the slice: mGPU still caps device memory.
+
+                      It is deliberately not applied in Exclusive mode, where the device
+                      plugin pins the variable to the assigned device and overriding it would
+                      expose every GPU on the node.
+                    type: string
+                type: object
               tlsSecretName:
                 type: string
             type: object

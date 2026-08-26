@@ -1,6 +1,8 @@
 package platform
 
 import (
+	"time"
+
 	"context"
 	"errors"
 
@@ -87,6 +89,24 @@ type WorkspaceSummary struct {
 	RestartCount int32                           `json:"restartCount,omitempty"`
 	GPU          kasmv1alpha1.GPUResources       `json:"gpu,omitempty"`
 	Resources    kasmv1alpha1.WorkspaceResources `json:"resources,omitempty"`
+
+	// Session reports live desktop occupancy. Nil means nobody is connected.
+	Session *WorkspaceSessionView `json:"session,omitempty"`
+
+	// AccessLinkExpiresAt is when the most recently issued link stops working.
+	// Zero means no link has been issued since the workspace was created.
+	AccessLinkExpiresAt time.Time `json:"accessLinkExpiresAt,omitempty"`
+}
+
+// WorkspaceSessionView is the occupancy of one desktop as shown in the console.
+//
+// It deliberately carries no holder identifier: the portal has no user
+// identities, and exposing the opaque per-browser token would suggest an
+// identity that does not exist while handing out a value that grants nothing.
+type WorkspaceSessionView struct {
+	Active    bool      `json:"active"`
+	StartedAt time.Time `json:"startedAt,omitempty"`
+	LastSeen  time.Time `json:"lastSeen,omitempty"`
 }
 
 type WorkspaceDetail struct {

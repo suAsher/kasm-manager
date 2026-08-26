@@ -16,6 +16,30 @@ spec:
   nodePortMax: {{ .Values.clusterConfig.nodePortMax }}
   gpuResourceName: {{ .Values.clusterConfig.gpuResourceName | quote }}
   gpuRuntimeClassName: {{ .Values.clusterConfig.gpuRuntimeClassName | quote }}
+  portal:
+    baseURL: {{ .Values.clusterConfig.portal.baseURL | quote }}
+    {{- with .Values.clusterConfig.portal.accessLinkTTL }}
+    accessLinkTTL: {{ . | quote }}
+    {{- end }}
+  session:
+    exclusive: {{ .Values.clusterConfig.session.exclusive }}
+    {{- with .Values.clusterConfig.session.idleTimeout }}
+    idleTimeout: {{ . | quote }}
+    {{- end }}
+  sharedGPU:
+    enabled: {{ .Values.clusterConfig.sharedGPU.enabled }}
+    coreResourceName: {{ .Values.clusterConfig.sharedGPU.coreResourceName | quote }}
+    memoryResourceName: {{ .Values.clusterConfig.sharedGPU.memoryResourceName | quote }}
+    defaultCores: {{ .Values.clusterConfig.sharedGPU.defaultCores }}
+    defaultMemoryMiB: {{ .Values.clusterConfig.sharedGPU.defaultMemoryMiB }}
+    driverCapabilities: {{ .Values.clusterConfig.sharedGPU.driverCapabilities | quote }}
+    visibleDevices: {{ .Values.clusterConfig.sharedGPU.visibleDevices | quote }}
+    eglCard: {{ .Values.clusterConfig.sharedGPU.eglCard | quote }}
+    renderDevice: {{ .Values.clusterConfig.sharedGPU.renderDevice | quote }}
+    {{- with .Values.clusterConfig.sharedGPU.nodeSelector }}
+    nodeSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
   discoveryImagePrefixes:
     {{- toYaml .Values.clusterConfig.discoveryImagePrefixes | nindent 4 }}
   managedLabels:

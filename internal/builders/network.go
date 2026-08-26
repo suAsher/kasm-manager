@@ -10,12 +10,18 @@ import (
 )
 
 func BuildService(workspace *kasmv1alpha1.KasmWorkspace) *corev1.Service {
+	// Portal and Ingress workspaces are reached through the manager or an
+	// ingress controller, so they stay on a ClusterIP and never consume a
+	// node port. That is what makes a hundred concurrent sessions practical.
 	serviceType := corev1.ServiceTypeClusterIP
+	nodePort := int32(0)
 	switch workspace.Spec.Access.Type {
 	case kasmv1alpha1.AccessTypeNodePort:
 		serviceType = corev1.ServiceTypeNodePort
+		nodePort = workspace.Spec.Access.NodePort
 	case kasmv1alpha1.AccessTypeLoadBalancer:
 		serviceType = corev1.ServiceTypeLoadBalancer
+		nodePort = workspace.Spec.Access.NodePort
 	}
 
 	return &corev1.Service{
@@ -33,7 +39,7 @@ func BuildService(workspace *kasmv1alpha1.KasmWorkspace) *corev1.Service {
 				Protocol:   corev1.ProtocolTCP,
 				Port:       workspace.Spec.Access.Port,
 				TargetPort: intstr.FromInt32(workspace.Spec.Access.Port),
-				NodePort:   workspace.Spec.Access.NodePort,
+				NodePort:   nodePort,
 			}},
 		},
 	}
