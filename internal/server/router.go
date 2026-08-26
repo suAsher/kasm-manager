@@ -4,12 +4,16 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
 	"wellspiking.ai/platform/kasm-manager/internal/platform"
 	"wellspiking.ai/platform/kasm-manager/internal/security"
 )
+
+const defaultRouteCacheTTL = 30 * time.Second
 
 const (
 	SessionCookieName         = "__Host-kasm_session"
@@ -31,24 +35,93 @@ type Config struct {
 	Workspaces          platform.WorkspaceService
 	Operations          platform.OperationsService
 	PermissionInitImage string
+
+	// Portal wiring. When Grants and Routes are both set the manager also
+	// serves as the single entry point for workspace sessions, which removes
+	// the need for one published NodePort per desktop.
+	Grants *security.GrantManager
+	// Operators authorises desktop coordinators: watch and restart the desktops
+	// in one namespace, with no access to the console or its API.
+	Operators     *security.OperatorManager
+	Routes        WorkspaceRouteResolver
+	RouteCacheTTL time.Duration
+
+	// DesktopSessions arbitrates desktop occupancy across replicas. Left nil
+	// the proxy serves every request, which is the right behaviour for a
+	// single-user install and for tests that do not exercise exclusivity.
+	DesktopSessions DesktopSessionRegistry
+
+	// Drain lets shutdown wait for desktop streams that are still running.
+	// Left nil, shutdown does not wait and a rolling update disconnects
+	// everyone — which is the behaviour this exists to remove.
+	Drain *DrainTracker
+
+	// TLS material for both listeners. Both files are set or neither is.
+	TLSCertFile string
+	TLSKeyFile  string
+
+	// ConsoleBindAddress splits the console onto its own listener. Left empty
+	// a single combined listener serves everything, which is the right shape
+	// for a single-operator install but exposes the console login to anyone
+	// who can reach the portal.
+	ConsoleBindAddress string
 }
 
-func NewRouter(config Config) (http.Handler, error) {
+func (config Config) validate() error {
 	if config.AdminUsername == "" ||
 		config.PasswordHash == "" ||
 		config.Sessions == nil ||
 		config.CSRF == nil ||
 		config.LoginLimiter == nil {
-		return nil, fmt.Errorf("administrator authentication configuration is incomplete")
+		return fmt.Errorf("administrator authentication configuration is incomplete")
 	}
 	if err := config.Sessions.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid session configuration: %w", err)
+		return fmt.Errorf("invalid session configuration: %w", err)
 	}
 	if err := config.CSRF.Validate(); err != nil {
-		return nil, fmt.Errorf("invalid CSRF configuration: %w", err)
+		return fmt.Errorf("invalid CSRF configuration: %w", err)
 	}
 	if !config.LoginLimiter.Validate() {
-		return nil, fmt.Errorf("invalid login limiter configuration")
+		return fmt.Errorf("invalid login limiter configuration")
+	}
+	return nil
+}
+
+// NewPortalRouter builds the user-facing entry point: desktop sessions and
+// nothing else.
+//
+// It deliberately omits the console UI, its static assets and the whole
+// management API. Serving them on a public entry point would put an
+// administrator login in front of every end user who trims the URL; here those
+// routes do not exist at all, so the answer is a plain 404 rather than a login
+// page. Administrators reach the console on its own listener.
+func NewPortalRouter(config Config) (http.Handler, error) {
+	if err := config.validate(); err != nil {
+		return nil, err
+	}
+
+	handler := authHandler{config: config}
+	router := chi.NewRouter()
+	router.Use(recoverMiddleware)
+	router.Use(secureHeadersMiddleware)
+	router.Use(requestIDMiddleware)
+	router.Use(apiMetricsMiddleware)
+	router.Get("/healthz", healthHandler(config.HealthCheck))
+	router.Get("/readyz", healthHandler(config.ReadinessCheck))
+	registerDesktopRoutes(router, handler)
+	registerOperatorRoutes(router, handler)
+	router.NotFound(func(writer http.ResponseWriter, _ *http.Request) {
+		setNoStore(writer)
+		writeError(writer, http.StatusNotFound, "NOT_FOUND", "Not found")
+	})
+	return router, nil
+}
+
+// NewRouter builds the administrator entry point: console, management API and
+// the desktop proxy, so an operator can open a session straight from the list.
+func NewRouter(config Config) (http.Handler, error) {
+	if err := config.validate(); err != nil {
+		return nil, err
 	}
 
 	handler := authHandler{config: config}
@@ -69,6 +142,7 @@ func NewRouter(config Config) (http.Handler, error) {
 		workspaceHandler := workspaceHandler{
 			service:             config.Workspaces,
 			permissionInitImage: config.PermissionInitImage,
+			sessions:            config.DesktopSessionLister(),
 		}
 		router.Route("/api/workspaces", func(router chi.Router) {
 			router.Use(handler.requireSession)
@@ -120,10 +194,100 @@ func NewRouter(config Config) (http.Handler, error) {
 			router.Get("/api/audit-events", operationsHandler.auditEvents)
 		})
 	}
+	registerDesktopRoutes(router, handler)
+	registerOperatorRoutes(router, handler)
+	registerAccessLinkRoutes(router, handler)
+	registerOperatorLinkRoutes(router, handler)
 	if config.StaticAssets != nil {
 		router.NotFound(staticHandler(config.StaticAssets).ServeHTTP)
 	}
 	return router, nil
+}
+
+// registerDesktopRoutes mounts everything an end user touches: redeeming an
+// access link and the session proxy itself. On the console router it must run
+// before the static-asset fallback so desktop paths are not swallowed by the
+// console's client-side router.
+func registerDesktopRoutes(router chi.Router, handler authHandler) {
+	config := handler.config
+	if config.Grants == nil || config.Routes == nil {
+		return
+	}
+
+	portal := portalHandler{auth: handler}
+	router.Get(
+		kasmv1alpha1.PortalAccessPrefix+"/{namespace}/{name}",
+		portal.redeem,
+	)
+
+	ttl := config.RouteCacheTTL
+	if ttl <= 0 {
+		ttl = defaultRouteCacheTTL
+	}
+	proxy := newProxyHandler(handler, config.Routes, config.DesktopSessions, config.Drain, ttl)
+	router.Handle(
+		kasmv1alpha1.PortalDesktopPrefix+"/{namespace}/{name}",
+		http.HandlerFunc(proxy.serve),
+	)
+	router.Handle(
+		kasmv1alpha1.PortalDesktopPrefix+"/{namespace}/{name}/*",
+		http.HandlerFunc(proxy.serve),
+	)
+}
+
+// registerOperatorRoutes mounts the coordinator console.
+//
+// It lives on the same listener end users reach, because the person running a
+// room of annotators should not need access to the administrator's listener to
+// restart a stuck desktop.
+func registerOperatorRoutes(router chi.Router, handler authHandler) {
+	if handler.config.Operators == nil || handler.config.Workspaces == nil {
+		return
+	}
+	operator := operatorHandler{
+		auth:     handler,
+		sessions: handler.config.DesktopSessionLister(),
+	}
+	router.Get(OperatorPrefix+"/{namespace}", operator.redeem)
+	router.Get(OperatorPrefix+"/{namespace}/", operator.page)
+	router.Get(OperatorPrefix+"/{namespace}/desktops", operator.list)
+	router.Post(OperatorPrefix+"/{namespace}/desktops/{name}/restart", operator.restart)
+}
+
+// registerOperatorLinkRoutes mounts the administrator API that mints operator
+// links. Console only: issuing one is an administrator's decision.
+func registerOperatorLinkRoutes(router chi.Router, handler authHandler) {
+	if handler.config.Operators == nil {
+		return
+	}
+	operator := operatorLinkHandler{auth: handler}
+	router.Group(func(router chi.Router) {
+		router.Use(handler.requireSession)
+		router.With(handler.requireCSRF).Post(
+			"/api/operator-links/{namespace}",
+			operator.issue,
+		)
+	})
+}
+
+// registerAccessLinkRoutes mounts the administrator API that mints access
+// links. It belongs to the console only.
+func registerAccessLinkRoutes(router chi.Router, handler authHandler) {
+	if handler.config.Grants == nil {
+		return
+	}
+	portal := portalHandler{auth: handler}
+	router.Group(func(router chi.Router) {
+		router.Use(handler.requireSession)
+		router.With(handler.requireCSRF).Post(
+			"/api/workspaces/{namespace}/{name}/access-link",
+			portal.issue,
+		)
+		router.With(handler.requireCSRF).Post(
+			"/api/workspaces/access-links",
+			portal.issueBatch,
+		)
+	})
 }
 
 func (config Config) sessionCookieName() string {
@@ -142,4 +306,15 @@ func (config Config) csrfCookieName() string {
 
 func (config Config) cookieSecure() bool {
 	return !config.InsecureCookies
+}
+
+// DesktopSessionLister exposes the occupancy view to the console. It returns
+// nil rather than a typed nil interface when no registry is configured, so the
+// handler's nil check behaves.
+func (config Config) DesktopSessionLister() DesktopSessionLister {
+	lister, ok := config.DesktopSessions.(DesktopSessionLister)
+	if !ok || config.DesktopSessions == nil {
+		return nil
+	}
+	return lister
 }

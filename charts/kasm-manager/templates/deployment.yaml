@@ -6,6 +6,15 @@ metadata:
     {{- include "kasm-manager.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicaCount }}
+  # Bring replacements up before taking anything away. Combined with the
+  # in-process drain this is what makes a deploy invisible to people working:
+  # new sessions land on the new replicas while the old ones keep serving the
+  # streams they already have.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: {{ .Values.rollout.maxSurge }}
+      maxUnavailable: {{ .Values.rollout.maxUnavailable }}
   selector:
     matchLabels:
       {{- include "kasm-manager.selectorLabels" . | nindent 6 }}
@@ -15,8 +24,32 @@ spec:
         {{- include "kasm-manager.selectorLabels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ include "kasm-manager.serviceAccountName" . }}
+      # Must exceed DRAIN_TIMEOUT, or the kubelet kills the process mid-drain
+      # and the streams it was protecting are cut anyway.
+      terminationGracePeriodSeconds: {{ .Values.rollout.terminationGracePeriodSeconds }}
+      {{- if gt (int .Values.replicaCount) 1 }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ .Values.rollout.spreadPolicy }}
+          labelSelector:
+            matchLabels:
+              {{- include "kasm-manager.selectorLabels" . | nindent 14 }}
+      {{- end }}
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       securityContext:
@@ -31,9 +64,27 @@ spec:
             - --health-probe-bind-address=:8081
           env:
             - name: HTTP_BIND_ADDRESS
-              value: {{ .Values.http.bindAddress | quote }}
+              value: ":{{ include "kasm-manager.containerPort" . }}"
+            {{- if .Values.console.separateListener }}
+            - name: CONSOLE_BIND_ADDRESS
+              value: ":{{ include "kasm-manager.consolePort" . }}"
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - name: TLS_CERT_FILE
+              value: /etc/kasm-manager/tls/tls.crt
+            - name: TLS_KEY_FILE
+              value: /etc/kasm-manager/tls/tls.key
+            {{- end }}
             - name: COOKIE_SECURE
               value: {{ .Values.auth.secureCookies | quote }}
+            # Desktop occupancy leases live in the release namespace, so every
+            # replica has to know which namespace that is.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: DRAIN_TIMEOUT
+              value: {{ .Values.rollout.drainTimeout | quote }}
             - name: XDG_CACHE_HOME
               value: {{ .Values.runtimeCachePath | quote }}
             - name: PERMISSION_INIT_IMAGE
@@ -55,8 +106,13 @@ spec:
                   key: SESSION_SIGNING_KEY
           ports:
             - name: http
-              containerPort: 8080
+              containerPort: {{ include "kasm-manager.containerPort" . }}
               protocol: TCP
+            {{- if .Values.console.separateListener }}
+            - name: console
+              containerPort: {{ include "kasm-manager.consolePort" . }}
+              protocol: TCP
+            {{- end }}
             - name: health
               containerPort: 8081
               protocol: TCP
@@ -64,10 +120,18 @@ spec:
             httpGet:
               path: /healthz
               port: health
+          # Readiness must hit the port that actually serves users. The
+          # controller-runtime probe port stays up even when the API listener
+          # does not, which would let the load balancer route to a replica
+          # whose serving port is closed.
           readinessProbe:
             httpGet:
               path: /readyz
-              port: health
+              port: http
+              scheme: {{ if .Values.tls.enabled }}HTTPS{{ else }}HTTP{{ end }}
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            failureThreshold: 3
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           securityContext:
@@ -77,8 +141,18 @@ spec:
               mountPath: /tmp
             - name: runtime-cache
               mountPath: {{ .Values.runtimeCachePath }}
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: /etc/kasm-manager/tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
         - name: runtime-cache
           emptyDir: {}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ include "kasm-manager.tlsSecretName" . }}
+        {{- end }}

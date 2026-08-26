@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
@@ -35,9 +36,9 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
-	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -223,6 +224,35 @@ func main() {
 			return string(raw), err
 		}),
 	}
+	var sessionRegistry *platform.SessionRegistry
+	// Desktop occupancy lives in Leases in the manager's own namespace, which
+	// is the one namespace every replica is guaranteed to be able to write to.
+	//
+	// This deliberately does NOT use mgr.GetClient(). That client is backed by a
+	// cache, and the first read of a new kind starts a cluster-wide informer for
+	// it. The manager only holds a namespaced Role for Leases, so that informer's
+	// watch is refused, the cache never syncs, and every read blocks forever —
+	// which hangs the desktop stream that triggered it. A direct client makes an
+	// ordinary API call per operation, which is the right trade at a few
+	// operations per desktop per minute.
+	if namespace := strings.TrimSpace(os.Getenv("POD_NAMESPACE")); namespace != "" {
+		directClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme()})
+		if err != nil {
+			setupLog.Error(err, "Failed to create uncached client for desktop sessions")
+			os.Exit(1)
+		}
+		sessionRegistry = platform.NewSessionRegistry(
+			directClient,
+			namespace,
+			platformserver.DesktopSessionTTL,
+			time.Now,
+		)
+	} else {
+		setupLog.Info(
+			"POD_NAMESPACE is unset, desktop exclusivity is disabled",
+		)
+	}
+
 	serverConfig, httpAddress, err := platformserver.ConfigFromEnvironment(
 		os.Getenv,
 		workspaceManager,
@@ -237,7 +267,23 @@ func main() {
 		os.Exit(1)
 	}
 	serverConfig.StaticAssets = staticAssets
-	router, err := platformserver.NewRouter(serverConfig)
+	// Shared by both listeners so a rolling update waits for desktop streams
+	// wherever they were accepted.
+	drainTracker := platformserver.NewDrainTracker()
+	serverConfig.Drain = drainTracker
+	if sessionRegistry != nil {
+		serverConfig.DesktopSessions = sessionRegistry
+	}
+
+	// With a console listener configured, the public address serves desktop
+	// sessions only: the console UI and the management API are not routable
+	// there at all, so an end user who trims the URL cannot reach an
+	// administrator login.
+	publicRouter := platformserver.NewRouter
+	if serverConfig.ConsoleBindAddress != "" {
+		publicRouter = platformserver.NewPortalRouter
+	}
+	router, err := publicRouter(serverConfig)
 	if err != nil {
 		setupLog.Error(err, "Failed to create management API router")
 		os.Exit(1)
@@ -250,12 +296,68 @@ func main() {
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
-		setupLog.Info("Starting management API", "address", httpAddress)
-		return platformserver.RunHTTP(ctx, httpServer)
-	})); err != nil {
+	if serverConfig.TLSCertFile != "" {
+		platformserver.DisableHTTP2(httpServer)
+	}
+	platformserver.TuneKeepAlive(httpServer, platformserver.DesktopKeepAlivePeriod)
+	drainTimeout := platformserver.DefaultDrainTimeout
+	if raw := strings.TrimSpace(os.Getenv("DRAIN_TIMEOUT")); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			drainTimeout = parsed
+		} else {
+			setupLog.Info("Ignoring invalid DRAIN_TIMEOUT", "value", raw)
+		}
+	}
+	if err := mgr.Add(platformserver.APIRunnable{Run: func(ctx context.Context) error {
+		setupLog.Info(
+			"Starting portal listener",
+			"address", httpAddress,
+			"tls", serverConfig.TLSCertFile != "",
+			"consoleSeparate", serverConfig.ConsoleBindAddress != "",
+		)
+		return platformserver.RunHTTPSWithDrain(
+			ctx,
+			httpServer,
+			serverConfig.TLSCertFile,
+			serverConfig.TLSKeyFile,
+			drainTracker,
+			drainTimeout,
+		)
+	}}); err != nil {
 		setupLog.Error(err, "Failed to register management API")
 		os.Exit(1)
+	}
+
+	if serverConfig.ConsoleBindAddress != "" {
+		consoleRouter, err := platformserver.NewRouter(serverConfig)
+		if err != nil {
+			setupLog.Error(err, "Failed to create console router")
+			os.Exit(1)
+		}
+		consoleServer := &http.Server{
+			Addr:              serverConfig.ConsoleBindAddress,
+			Handler:           consoleRouter,
+			ReadHeaderTimeout: 5 * time.Second,
+			ReadTimeout:       30 * time.Second,
+			WriteTimeout:      30 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
+		if serverConfig.TLSCertFile != "" {
+			platformserver.DisableHTTP2(consoleServer)
+		}
+		platformserver.TuneKeepAlive(consoleServer, platformserver.DesktopKeepAlivePeriod)
+		if err := mgr.Add(platformserver.APIRunnable{Run: func(ctx context.Context) error {
+			setupLog.Info("Starting console listener", "address", serverConfig.ConsoleBindAddress)
+			return platformserver.RunHTTPS(
+				ctx,
+				consoleServer,
+				serverConfig.TLSCertFile,
+				serverConfig.TLSKeyFile,
+			)
+		}}); err != nil {
+			setupLog.Error(err, "Failed to register console listener")
+			os.Exit(1)
+		}
 	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

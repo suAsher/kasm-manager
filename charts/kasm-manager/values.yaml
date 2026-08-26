@@ -23,8 +23,24 @@ auth:
 leaderElection:
   enabled: true
 
+# The listen address is derived from tls.enabled (8443 with TLS, 8080 without).
 http:
   bindAddress: ":8080"
+
+# Terminating TLS in the manager keeps the portal on a single origin, which the
+# workspace-scoped grant cookies and Secure cookie flags depend on. Requires
+# cert-manager; point issuerRef at a ClusterIssuer and list the names or IPs
+# users will reach the portal on.
+tls:
+  enabled: false
+  existingSecret: ""
+  issuerRef:
+    name: ""
+    kind: ClusterIssuer
+  dnsNames: []
+  ipAddresses: []
+  duration: 8760h
+  renewBefore: 720h
 
 runtimeCachePath: /var/cache/kasm-manager
 
@@ -39,6 +55,22 @@ service:
   loadBalancerSourceRanges: []
   annotations: {}
 
+# Splitting the console onto its own listener and Service keeps it off the
+# public entry point entirely: on the portal address those routes do not exist,
+# so an end user who trims the URL gets a 404 rather than an administrator
+# login page. Point separate hostnames at the two Services.
+console:
+  separateListener: false
+  service:
+    type: ClusterIP
+    port: 443
+    nodePort: null
+    loadBalancerIP: ""
+    # Worth setting when the console Service is a load balancer: it is the
+    # difference between "protected by a password" and "not reachable".
+    loadBalancerSourceRanges: []
+    annotations: {}
+
 ingress:
   enabled: false
   className: ""
@@ -47,6 +79,29 @@ ingress:
   tls:
     enabled: false
     secretName: ""
+
+# Standard scheduling controls for the manager pods.
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# How a rolling update treats sessions that are already running.
+rollout:
+  # Surge to a full extra set so replacements are ready before anything stops.
+  maxSurge: 100%
+  maxUnavailable: 0
+  # How long a stopping replica keeps serving desktop streams it already has.
+  # Go stops tracking a connection once it is upgraded to a WebSocket, so the
+  # process waits on its own counter rather than on http.Server.Shutdown.
+  drainTimeout: 30m
+  # Must be larger than drainTimeout.
+  terminationGracePeriodSeconds: 2100
+  # Advisory on purpose. DoNotSchedule cannot be satisfied in a cluster that
+  # has virtual nodes (VCI): those count as spread domains holding zero
+  # replicas, so with maxSkew 1 no node may hold a second replica and the
+  # rollout deadlocks with pods stuck Pending. ScheduleAnyway still spreads
+  # when it can, and never blocks a deploy.
+  spreadPolicy: ScheduleAnyway
 
 resources:
   requests:
@@ -77,6 +132,11 @@ securityContext:
 networkPolicy:
   enabled: true
   apiServerCIDR: 0.0.0.0/0
+  # Required whenever workspaces use Portal access: the manager proxies desktop
+  # traffic and cannot reach workspace pods without this egress rule.
+  allowWorkspaceEgress: true
+  workspacePorts:
+    - 6901
 
 pdb:
   enabled: true
@@ -94,20 +154,93 @@ clusterConfig:
   nodePortMax: 30999
   gpuResourceName: nvidia.com/gpu
   gpuRuntimeClassName: ""
+  # The single entry point users are handed. Workspace URLs and signed access
+  # links are built from baseURL, so it must be reachable from their browsers.
+  portal:
+    baseURL: ""
+    # 用户在用就会自动续期（剩余不足一半时换发），所以这个值只对
+    # 长期没人打开的桌面起作用。发一次链接即可，不必按期重发。
+    accessLinkTTL: 720h
+  # How a workspace's VNC server treats concurrent viewers.
+  session:
+    # Exclusive refuses a second viewer instead of letting two people share one
+    # screen and one mouse, so a forwarded link fails closed. The portal keeps
+    # inbound TCP keepalive short so a client that vanishes without closing
+    # cannot hold the desktop for long.
+    exclusive: false
+    # Disconnects viewers after this long without keyboard or mouse input.
+    # Empty by default: it also drops people who are only watching.
+    idleTimeout: ""
+  # GPU sharing. On VKE these resources appear once GPU nodes carry the
+  # vke.node.gpu.schedule=mgpu label; without it the mGPU agents stay at zero
+  # replicas and the resources are never published.
+  sharedGPU:
+    enabled: false
+    coreResourceName: vke.volcengine.com/mgpu-core
+    memoryResourceName: vke.volcengine.com/mgpu-memory
+    defaultCores: 3
+    defaultMemoryMiB: 700
+    nodeSelector:
+      vke.node.gpu.schedule: mgpu
+    # "graphics" is what exposes the render nodes VirtualGL needs; without it
+    # sessions fall back to software rendering.
+    driverCapabilities: all
+    # The mGPU agent leaves NVIDIA_VISIBLE_DEVICES empty, which makes the
+    # runtime skip the DRM render nodes and silently drops sessions to software
+    # rendering. Setting it does not widen the slice: mGPU still caps memory.
+    visibleDevices: all
+    # Verified on ecs.xni3c.5xlarge: the injected DRM nodes are card1 and
+    # renderD128. Both must exist and be writable or the image's VirtualGL
+    # branch is skipped.
+    eglCard: /dev/dri/card1
+    renderDevice: /dev/dri/renderD128
   discoveryImagePrefixes:
     - kasmweb/
     - /kasmweb/
     - kasm/
 
+# Sizing note: three ecs.xni3c.5xlarge nodes provide roughly 66 vCPU, 270 GiB
+# and 73 GiB of device memory in total. The standard profile is dimensioned so
+# about a hundred seats fit; the heavy profile trades seat count for headroom on
+# large point clouds. Requests are what the scheduler packs on, limits allow
+# bursting because desktops are idle most of the time.
 imageTemplates:
   - name: chromium
-    description: Standard Chromium image managed by Kasm Manager
+    description: Standard Chromium desktop, shared GPU slice
     image:
       repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
       pullPolicy: IfNotPresent
     healthMode: Compatible
-    defaultResources: {}
+    defaultResources:
+      cpuRequest: 500m
+      cpuLimit: "4"
+      memoryRequest: 2Gi
+      memoryLimit: 6Gi
+      gpu:
+        mode: Shared
+        cores: 3
+        memoryMiB: 700
     defaultStorageSize: 20Gi
     capabilities:
       - chromium
       - desktop
+  - name: chromium-heavy
+    description: Chromium desktop for large point clouds and 3D, wider GPU slice
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultResources:
+      cpuRequest: "2"
+      cpuLimit: "8"
+      memoryRequest: 6Gi
+      memoryLimit: 12Gi
+      gpu:
+        mode: Shared
+        cores: 20
+        memoryMiB: 6144
+    defaultStorageSize: 20Gi
+    capabilities:
+      - chromium
+      - desktop
+      - gpu-heavy
