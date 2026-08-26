@@ -135,26 +135,17 @@ func (r *KasmWorkspaceReconciler) SetupWithManager(manager ctrl.Manager) error {
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
 		Owns(&networkingv1.Ingress{}).
+		// Pods are owned by the ReplicaSet, not by the workspace, so Owns()
+		// does not reach them. Without this watch a pod becoming ready — or a
+		// terminating pod finally going away — produces no reconcile, and the
+		// status the console shows stays frozen at whatever it was mid-rollout.
+		Watches(
+			&corev1.Pod{},
+			handler.EnqueueRequestsFromMapFunc(workspaceRequestFromLabels),
+		).
 		Watches(
 			&corev1.PersistentVolumeClaim{},
-			handler.EnqueueRequestsFromMapFunc(func(
-				_ context.Context,
-				object client.Object,
-			) []reconcile.Request {
-				if object.GetLabels()[builders.ManagedByLabel] != builders.ManagedByValue {
-					return nil
-				}
-				name := object.GetLabels()[builders.WorkspaceLabel]
-				if name == "" {
-					return nil
-				}
-				return []reconcile.Request{{
-					NamespacedName: types.NamespacedName{
-						Namespace: object.GetNamespace(),
-						Name:      name,
-					},
-				}}
-			}),
+			handler.EnqueueRequestsFromMapFunc(workspaceRequestFromLabels),
 		).
 		Named("kasmworkspace").
 		Complete(r)
@@ -220,4 +211,25 @@ func removeString(values []string, target string) []string {
 		}
 	}
 	return filtered
+}
+
+// workspaceRequestFromLabels maps a managed object back to the workspace that
+// owns it, for the kinds Kubernetes does not give us an owner reference to.
+func workspaceRequestFromLabels(
+	_ context.Context,
+	object client.Object,
+) []reconcile.Request {
+	if object.GetLabels()[builders.ManagedByLabel] != builders.ManagedByValue {
+		return nil
+	}
+	name := object.GetLabels()[builders.WorkspaceLabel]
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{
+		NamespacedName: types.NamespacedName{
+			Namespace: object.GetNamespace(),
+			Name:      name,
+		},
+	}}
 }

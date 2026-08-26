@@ -97,16 +97,24 @@ func (r *KasmWorkspaceReconciler) ensureDeployment(
 	if isImportedWorkspace(workspace) {
 		return r.ensureImportedDeployment(ctx, workspace)
 	}
+	config, err := r.clusterConfig(ctx)
+	if err != nil {
+		return err
+	}
 	desired := builders.BuildDeploymentWithOptions(
 		workspace,
 		builders.CredentialsSecretName(workspace),
 		claimNameFor(workspace),
-		builders.DeploymentOptions{PermissionImage: r.PermissionInitImage},
+		builders.DeploymentOptions{
+			PermissionImage: r.PermissionInitImage,
+			SharedGPU:       config.Spec.SharedGPU,
+			Session:         config.Spec.Session,
+		},
 	)
 	existing := &appsv1.Deployment{
 		ObjectMeta: desired.ObjectMeta,
 	}
-	_, err := controllerutil.CreateOrPatch(ctx, r.Client, existing, func() error {
+	if _, err := controllerutil.CreateOrPatch(ctx, r.Client, existing, func() error {
 		if existing.CreationTimestamp.IsZero() {
 			existing.Labels = desired.Labels
 			existing.OwnerReferences = desired.OwnerReferences
@@ -115,8 +123,7 @@ func (r *KasmWorkspaceReconciler) ensureDeployment(
 		}
 		existing.Spec = *desired.Spec.DeepCopy()
 		return nil
-	})
-	if err != nil {
+	}); err != nil {
 		return fmt.Errorf("apply Deployment: %w", err)
 	}
 	return nil
@@ -156,7 +163,12 @@ func (r *KasmWorkspaceReconciler) ensureService(
 		existing.Spec.ClusterIPs = clusterIPs
 		existing.Spec.IPFamilies = ipFamilies
 		existing.Spec.IPFamilyPolicy = ipFamilyPolicy
-		if existing.Spec.Ports[0].NodePort == 0 {
+		// Keep a previously allocated node port stable, but never carry one
+		// over onto a ClusterIP Service: the API server rejects that, which
+		// would otherwise block migrating a workspace from NodePort to Portal.
+		if existing.Spec.Type == corev1.ServiceTypeClusterIP {
+			existing.Spec.Ports[0].NodePort = 0
+		} else if existing.Spec.Ports[0].NodePort == 0 {
 			existing.Spec.Ports[0].NodePort = allocatedNodePort
 		}
 		return nil

@@ -113,8 +113,19 @@ func (r *KasmWorkspaceReconciler) projectWorkspaceStatus(
 			status.URL = httpsURL(loadBalancerHost(service), workspace.Spec.Access.Port)
 		}
 	}
-	if workspace.Spec.Access.Type == kasmv1alpha1.AccessTypeIngress {
+	switch workspace.Spec.Access.Type {
+	case kasmv1alpha1.AccessTypeIngress:
 		status.URL = "https://" + workspace.Spec.Access.Hostname
+	case kasmv1alpha1.AccessTypePortal:
+		config, err := r.clusterConfig(ctx)
+		if err != nil {
+			return status, err
+		}
+		status.URL = portalWorkspaceURL(
+			config.Spec.Portal,
+			workspace.Namespace,
+			workspace.Name,
+		)
 	}
 
 	pods := &corev1.PodList{}
@@ -129,14 +140,13 @@ func (r *KasmWorkspaceReconciler) projectWorkspaceStatus(
 	); err != nil {
 		return status, err
 	}
-	if len(pods.Items) > 0 {
-		pod := pods.Items[0]
+	if pod := currentPod(pods.Items); pod != nil {
 		status.PodName = pod.Name
 		status.NodeName = pod.Spec.NodeName
 		for _, containerStatus := range pod.Status.ContainerStatuses {
 			status.RestartCount += containerStatus.RestartCount
 		}
-		if podReady(&pod) {
+		if podReady(pod) {
 			status.Phase = kasmv1alpha1.WorkspacePhaseRunning
 		}
 	}
@@ -159,15 +169,41 @@ func (r *KasmWorkspaceReconciler) projectWorkspaceStatus(
 	return status, nil
 }
 
-func (r *KasmWorkspaceReconciler) externalNodeAddress(ctx context.Context) (string, error) {
+// clusterConfig returns the singleton KasmClusterConfig, or an empty config
+// when the cluster has not been configured yet.
+func (r *KasmWorkspaceReconciler) clusterConfig(
+	ctx context.Context,
+) (*kasmv1alpha1.KasmClusterConfig, error) {
 	config := &kasmv1alpha1.KasmClusterConfig{}
-	if err := r.Get(ctx, types.NamespacedName{Name: "cluster"}, config); err != nil {
+	if err := r.Get(ctx, types.NamespacedName{Name: kasmv1alpha1.ClusterConfigName}, config); err != nil {
 		if apierrors.IsNotFound(err) {
-			return "", nil
+			return &kasmv1alpha1.KasmClusterConfig{}, nil
 		}
+		return nil, err
+	}
+	return config, nil
+}
+
+func (r *KasmWorkspaceReconciler) externalNodeAddress(ctx context.Context) (string, error) {
+	config, err := r.clusterConfig(ctx)
+	if err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(config.Spec.ExternalNodeAddress), nil
+}
+
+// portalWorkspaceURL builds the single-entry-point URL for a workspace. It must
+// stay in sync with the proxy route registered in internal/server/router.go.
+func portalWorkspaceURL(
+	portal kasmv1alpha1.PortalConfig,
+	namespace string,
+	name string,
+) string {
+	baseURL := strings.TrimRight(strings.TrimSpace(portal.BaseURL), "/")
+	if baseURL == "" {
+		return ""
+	}
+	return baseURL + kasmv1alpha1.PortalDesktopPathWithQuery(namespace, name)
 }
 
 func loadBalancerHost(service *corev1.Service) string {
@@ -191,6 +227,33 @@ func httpsURL(host string, port int32) string {
 		return "https://" + host
 	}
 	return "https://" + net.JoinHostPort(host, strconv.FormatInt(int64(port), 10))
+}
+
+// currentPod picks the pod whose state the workspace status should reflect.
+//
+// Taking the first pod in the list was wrong: a Recreate rollout leaves the
+// outgoing pod alongside the incoming one, and List order is not defined. When
+// the terminating pod came first the workspace reported Creating even though a
+// healthy pod was already serving — and because pods do not trigger a
+// reconcile on their own, that stale phase never corrected itself.
+//
+// Terminating pods are skipped outright: whatever they report is about a pod on
+// its way out. A ready pod otherwise wins over a pending one.
+func currentPod(pods []corev1.Pod) *corev1.Pod {
+	var fallback *corev1.Pod
+	for index := range pods {
+		pod := &pods[index]
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
+		if podReady(pod) {
+			return pod
+		}
+		if fallback == nil {
+			fallback = pod
+		}
+	}
+	return fallback
 }
 
 func podReady(pod *corev1.Pod) bool {

@@ -5,9 +5,14 @@ export type WorkspacePhase = 'Degraded' | 'Failed' | 'Pending' | 'Running' | 'St
 
 export type WorkspaceSummary = {
   accessType?: string
+  /** When the most recently issued access link expires. Absent if none issued. */
+  accessLinkExpiresAt?: string
   displayName?: string
   gpu?: {
+    cores?: number
     count?: number
+    memoryMiB?: number
+    mode?: string
     resourceName?: string
   }
   image: string
@@ -21,6 +26,12 @@ export type WorkspaceSummary = {
     memoryRequest?: string
   }
   restartCount?: number
+  /** Live desktop occupancy. Absent when nobody is connected. */
+  session?: {
+    active: boolean
+    lastSeen?: string
+    startedAt?: string
+  }
   url?: string
 }
 
@@ -92,27 +103,41 @@ export type WorkspaceCredentials = {
   username: string
 }
 
+/** A signed, time-limited URL an end user opens to reach one workspace. */
+export type AccessLink = {
+  expiresAt: string
+  name: string
+  namespace: string
+  url: string
+}
+
 export type WorkspaceAction = 'rebuild' | 'reset-password' | 'restart' | 'start' | 'stop'
+
+export type TemplateResources = {
+  cpuLimit?: string
+  cpuRequest?: string
+  gpu?: {
+    cores?: number
+    count?: number
+    memoryMiB?: number
+    mode?: 'Exclusive' | 'None' | 'Shared'
+  }
+  memoryLimit?: string
+  memoryRequest?: string
+}
 
 export type WorkspaceTemplate = {
   metadata: { name: string }
   spec: {
-    access?: { type?: 'Ingress' | 'LoadBalancer' | 'NodePort' }
-    defaultResources?: {
-      cpuLimit?: string
-      cpuRequest?: string
-      memoryLimit?: string
-      memoryRequest?: string
-    }
+    access?: { type?: 'Ingress' | 'LoadBalancer' | 'NodePort' | 'Portal' }
+    /** Carries per-template tuning such as VNCOPTIONS and MAX_FRAME_RATE. */
+    defaultEnv?: Array<{ name: string; value: string }>
+    defaultResources?: TemplateResources
     defaultStorageSize?: string
+    description?: string
     healthMode?: 'Compatible' | 'Standard'
     image?: { repository?: string }
-    resources?: {
-      cpuLimit?: string
-      cpuRequest?: string
-      memoryLimit?: string
-      memoryRequest?: string
-    }
+    resources?: TemplateResources
     storage?: { enabled?: boolean; size?: string; storageClassName?: string }
   }
 }
@@ -182,6 +207,40 @@ export function getWorkspaceCredentials(namespace: string, name: string) {
   )
 }
 
+export function createAccessLink(namespace: string, name: string, subject?: string) {
+  return api.post<AccessLink>(
+    `/api/workspaces/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/access-link`,
+    { subject },
+  )
+}
+
+/** A signed link that lets a coordinator watch and restart one namespace. */
+export type OperatorLink = {
+  expiresAt: string
+  namespace: string
+  url: string
+}
+
+/**
+ * Mints a management link for a namespace.
+ *
+ * ttlHours is optional; the server applies the cluster default when it is
+ * omitted and clamps anything beyond its own ceiling.
+ */
+export function createOperatorLink(namespace: string, ttlHours?: number) {
+  return api.post<OperatorLink>(`/api/operator-links/${encodeURIComponent(namespace)}`, {
+    subject: 'coordinator',
+    ttlHours,
+  })
+}
+
+export function createAccessLinks(
+  workspaces: Array<{ name: string; namespace: string }>,
+  subject?: string,
+) {
+  return api.post<AccessLink[]>('/api/workspaces/access-links', { subject, workspaces })
+}
+
 export function getWorkspaceLogs(namespace: string, name: string) {
   return api.get<{ logs: string }>(
     `/api/workspaces/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/logs`,
@@ -239,25 +298,7 @@ function draftToBatchRequest(draft: WorkspaceDraft, includeCredentials: boolean)
 }
 
 function draftToSpec(draft: WorkspaceDraft) {
-  const access =
-    draft.access.type === 'Ingress'
-      ? {
-          hostname: draft.access.hostname,
-          ingressClassName: draft.access.ingressClassName,
-          port: 6901,
-          tlsSecretName: draft.access.tlsSecretName,
-          type: 'Ingress',
-        }
-      : draft.access.type === 'LoadBalancer'
-        ? {
-            port: 6901,
-            type: 'LoadBalancer',
-          }
-        : {
-            nodePort: draft.access.nodePort,
-            port: 6901,
-            type: 'NodePort',
-          }
+  const access = draftToAccess(draft)
 
   return {
     access,
@@ -289,12 +330,49 @@ function draftToSpec(draft: WorkspaceDraft) {
   }
 }
 
+function draftToAccess(draft: WorkspaceDraft) {
+  switch (draft.access.type) {
+    case 'Ingress':
+      return {
+        hostname: draft.access.hostname,
+        ingressClassName: draft.access.ingressClassName,
+        port: 6901,
+        tlsSecretName: draft.access.tlsSecretName,
+        type: 'Ingress',
+      }
+    case 'LoadBalancer':
+      return { port: 6901, type: 'LoadBalancer' }
+    case 'NodePort':
+      return { nodePort: draft.access.nodePort, port: 6901, type: 'NodePort' }
+    default:
+      // Portal workspaces stay on a ClusterIP and are reached through the
+      // manager, so they must not carry a node port.
+      return { port: 6901, type: 'Portal' }
+  }
+}
+
+function draftToGPU(draft: WorkspaceDraft) {
+  switch (draft.resources.gpuMode) {
+    case 'Exclusive':
+      return {
+        count: draft.resources.gpuCount || 1,
+        mode: 'Exclusive',
+        resourceName: 'nvidia.com/gpu',
+      }
+    case 'Shared':
+      return {
+        cores: draft.resources.gpuCores || undefined,
+        memoryMiB: draft.resources.gpuMemoryMiB || undefined,
+        mode: 'Shared',
+      }
+    default:
+      return { mode: 'None' }
+  }
+}
+
 function draftToResources(draft: WorkspaceDraft) {
   const resources: Record<string, unknown> = {
-    gpu: {
-      count: draft.resources.gpuCount,
-      resourceName: 'nvidia.com/gpu',
-    },
+    gpu: draftToGPU(draft),
   }
   addQuantity(resources, 'cpuLimit', draft.resources.cpuLimit)
   addQuantity(resources, 'cpuRequest', draft.resources.cpuRequest)

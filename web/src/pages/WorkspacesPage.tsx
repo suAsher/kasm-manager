@@ -6,6 +6,10 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { CopyButton } from '../components/CopyButton'
 import { StatusBadge } from '../components/StatusBadge'
 import {
+  type AccessLink,
+  createAccessLink,
+  createAccessLinks,
+  createOperatorLink,
   deleteWorkspace,
   getWorkspaceCredentials,
   listWorkspaces,
@@ -26,6 +30,41 @@ function filtersFromSearch(searchParams: URLSearchParams): WorkspaceFilters {
   }
 }
 
+/**
+ * How often the list re-reads desktop occupancy while everything is settled.
+ *
+ * Matched to the session lease heartbeat: polling faster cannot surface
+ * anything newer, and polling much slower would leave a desktop looking free
+ * for longer than it takes somebody to be turned away from it.
+ */
+const WORKSPACE_POLL_INTERVAL_MS = 10_000
+
+/** Matches the server's default so the control opens on what it would issue anyway. */
+const OPERATOR_LINK_DEFAULT_DAYS = 30
+
+/** The server clamps at 90 days; offering more would only mint a shorter link than asked. */
+const OPERATOR_LINK_DAY_CHOICES = [1, 7, 30, 90]
+
+/**
+ * How often to poll while a workspace is mid-transition.
+ *
+ * Stopping and starting take seconds, but the phase in the CR is only written
+ * once the controller has acted. A single refetch fired the instant the button
+ * is clicked reads the old phase, so without this the console looks like it
+ * ignored the click.
+ */
+const WORKSPACE_TRANSITION_POLL_MS = 2_000
+
+/** Phases that settle on their own and need no accelerated polling. */
+const SETTLED_PHASES: ReadonlySet<string> = new Set(['Failed', 'Running', 'Stopped'])
+
+function isSettled(workspaces: WorkspaceSummary[] | undefined): boolean {
+  if (!workspaces || workspaces.length === 0) {
+    return true
+  }
+  return workspaces.every((workspace) => SETTLED_PHASES.has(workspace.phase ?? ''))
+}
+
 export function WorkspacesPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [deleteTarget, setDeleteTarget] = useState<WorkspaceSummary | null>(null)
@@ -33,11 +72,24 @@ export function WorkspacesPage() {
   const [selectedKeys, setSelectedKeys] = useState<ReadonlySet<string>>(new Set())
   const [bulkCopyBusy, setBulkCopyBusy] = useState(false)
   const [bulkMessage, setBulkMessage] = useState('')
+  const [operatorLinkDays, setOperatorLinkDays] = useState(OPERATOR_LINK_DEFAULT_DAYS)
   const filters = filtersFromSearch(searchParams)
   const queryClient = useQueryClient()
   const query = useQuery({
     queryFn: () => listWorkspaces(filters),
     queryKey: ['workspaces', searchParams.toString()],
+    // Occupancy changes without anyone touching this page: somebody connects to
+    // a desktop or walks away from one. A list that only updates on a manual
+    // reload shows a stale picture of who is on what, which is exactly the
+    // question this page exists to answer.
+    refetchInterval: (query) =>
+      isSettled(query.state.data) ? WORKSPACE_POLL_INTERVAL_MS : WORKSPACE_TRANSITION_POLL_MS,
+    // Keep polling when the tab is in the background so the view is current the
+    // moment it is looked at again, rather than one interval behind.
+    refetchIntervalInBackground: false,
+    // Show the previous rows while a refetch is in flight; without this the
+    // table blanks on every poll.
+    placeholderData: (previous) => previous,
   })
   const workspaces = query.data ?? []
   const selectedWorkspaces = workspaces.filter((workspace) =>
@@ -153,16 +205,81 @@ export function WorkspacesPage() {
     setBulkCopyBusy(true)
     setBulkMessage('')
     try {
-      const rows = await Promise.all(
-        selectedWorkspaces.map(async (workspace) => ({
-          credentials: await getWorkspaceCredentials(workspace.namespace, workspace.name),
-          workspace,
-        })),
+      const [rows, links] = await Promise.all([
+        Promise.all(
+          selectedWorkspaces.map(async (workspace) => ({
+            credentials: await getWorkspaceCredentials(workspace.namespace, workspace.name),
+            workspace,
+          })),
+        ),
+        // The signed link is the only address an end user can actually open, so
+        // it ships alongside the credentials rather than leaving the operator to
+        // hand out the desktop URL, which always answers "link expired".
+        createAccessLinks(
+          selectedWorkspaces.map(({ name, namespace }) => ({ name, namespace })),
+        ),
+      ])
+      const copied = await copyToClipboard(formatCredentialExport(rows, links))
+      setBulkMessage(
+        copied
+          ? `已复制 ${rows.length} 个工作区的访问链接、桌面地址和账号密码`
+          : '浏览器阻止了自动复制，请改用单行的「复制访问链接」，或在受信任的域名下打开控制台',
       )
-      await copyToClipboard(formatCredentialExport(rows))
-      setBulkMessage(`已复制 ${rows.length} 个工作区的访问地址和账号密码`)
     } catch {
       setBulkMessage('复制失败，请重试')
+    } finally {
+      setBulkCopyBusy(false)
+    }
+  }
+
+  /**
+   * Mints a management link for the namespace currently being viewed.
+   *
+   * A management link is namespace-scoped, so it needs one to be chosen: issuing
+   * "whatever namespace the first row happened to be in" would hand out
+   * authority over desktops the operator was not looking at.
+   */
+  async function issueOperatorLink() {
+    const namespace = filters.namespace
+    if (!namespace) {
+      setBulkMessage('请先在上方筛选一个命名空间，管理链接是按命名空间签发的')
+      return
+    }
+    setBulkCopyBusy(true)
+    setBulkMessage('')
+    try {
+      const link = await createOperatorLink(namespace, operatorLinkDays * 24)
+      const expires = new Date(link.expiresAt).toLocaleDateString()
+      setBulkMessage(
+        (await copyToClipboard(link.url))
+          ? `已复制 ${namespace} 的管理链接，有效期至 ${expires}`
+          : `浏览器阻止了自动复制。管理链接（有效期至 ${expires}）：${link.url}`,
+      )
+    } catch {
+      setBulkMessage('签发管理链接失败，请重试')
+    } finally {
+      setBulkCopyBusy(false)
+    }
+  }
+
+  async function copySelectedAccessLinks() {
+    if (selectedWorkspaces.length === 0) {
+      return
+    }
+    setBulkCopyBusy(true)
+    setBulkMessage('')
+    try {
+      const links = await createAccessLinks(
+        selectedWorkspaces.map(({ name, namespace }) => ({ name, namespace })),
+      )
+      const copied = await copyToClipboard(formatAccessLinkExport(links))
+      setBulkMessage(
+        copied
+          ? `已复制 ${links.length} 条访问链接（CSV）`
+          : '浏览器阻止了自动复制，请改用单行的「复制访问链接」，或在受信任的域名下打开控制台',
+      )
+    } catch {
+      setBulkMessage('生成访问链接失败，请重试')
     } finally {
       setBulkCopyBusy(false)
     }
@@ -218,6 +335,35 @@ export function WorkspacesPage() {
           仅 GPU
         </label>
       </div>
+      {bulkMessage ? (
+        <p className="muted" role="status">
+          {bulkMessage}
+        </p>
+      ) : null}
+      <div className="bulk-toolbar" role="region" aria-label="管理链接">
+        <strong>管理链接</strong>
+        <span className="muted">
+          发给桌面管理人：可查看占用情况并重启，但看不到访问链接和密码
+        </span>
+        <div className="inline-actions">
+          <label>
+            有效期
+            <select
+              onChange={(event) => setOperatorLinkDays(Number(event.target.value))}
+              value={operatorLinkDays}
+            >
+              {OPERATOR_LINK_DAY_CHOICES.map((days) => (
+                <option key={days} value={days}>
+                  {days} 天
+                </option>
+              ))}
+            </select>
+          </label>
+          <button disabled={bulkCopyBusy} onClick={() => void issueOperatorLink()} type="button">
+            签发并复制管理链接
+          </button>
+        </div>
+      </div>
       {selectedCount > 0 ? (
         <div className="bulk-toolbar" role="region" aria-label="批量操作">
           <strong>已选择 {selectedCount} 个工作区</strong>
@@ -234,8 +380,11 @@ export function WorkspacesPage() {
             <button disabled={bulkBusy} onClick={() => runBulkAction('rebuild')} type="button">
               重建所选
             </button>
+            <button disabled={bulkBusy} onClick={() => void copySelectedAccessLinks()} type="button">
+              复制访问链接（发给用户）
+            </button>
             <button disabled={bulkBusy} onClick={() => void copySelectedCredentials()} type="button">
-              复制访问与凭据
+              复制链接+凭据（管理用）
             </button>
             <button
               className="danger-outline"
@@ -246,7 +395,6 @@ export function WorkspacesPage() {
               删除所选
             </button>
           </div>
-          {bulkMessage ? <span className="muted">{bulkMessage}</span> : null}
         </div>
       ) : null}
       <div className="table-panel">
@@ -265,7 +413,9 @@ export function WorkspacesPage() {
               <th>命名空间</th>
               <th>阶段</th>
               <th>镜像</th>
-              <th>访问</th>
+              <th>使用状态</th>
+              <th>访问链接</th>
+              <th>访问链接</th>
               <th>GPU</th>
               <th>节点</th>
               <th>重启</th>
@@ -301,13 +451,19 @@ export function WorkspacesPage() {
                     value={workspace.image}
                   />
                 </td>
-                <td className="long-cell">
-                  <CopyableValue
-                    copyLabel={`复制访问 ${workspace.name}`}
-                    value={accessValue(workspace)}
+                <td>
+                  <SessionBadge session={workspace.session} />
+                </td>
+                <td>
+                  <AccessLinkStatus expiresAt={workspace.accessLinkExpiresAt} />
+                </td>
+                <td>
+                  <CopyAccessLinkButton
+                    onCopied={setBulkMessage}
+                    workspace={workspace}
                   />
                 </td>
-                <td>{workspace.gpu?.count ? `GPU ${workspace.gpu.count}` : '—'}</td>
+                <td>{describeGPU(workspace.gpu)}</td>
                 <td>{workspace.nodeName || '—'}</td>
                 <td>{workspace.restartCount ?? 0} 次</td>
                 <td>
@@ -365,8 +521,92 @@ function workspaceKey(workspace: WorkspaceSummary) {
   return `${workspace.namespace}/${workspace.name}`
 }
 
+/** Shared slices carry no device count, so reading count alone hides them. */
+/**
+ * Shows whether somebody is on the desktop right now.
+ *
+ * Occupancy is reported by the portal proxy, which every desktop stream passes
+ * through, so it reflects live connections rather than whether the pod happens
+ * to be running.
+ */
+function SessionBadge({ session }: { session: WorkspaceSummary['session'] }) {
+  if (!session?.active) {
+    return <span className="session-badge session-badge--idle">空闲</span>
+  }
+  return (
+    <span className="session-badge session-badge--active" title={describeSessionStart(session)}>
+      使用中
+    </span>
+  )
+}
+
+function describeSessionStart(session: NonNullable<WorkspaceSummary['session']>) {
+  if (!session.startedAt) {
+    return '使用中'
+  }
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(session.startedAt)) / 60000))
+  if (minutes < 1) {
+    return '刚刚接入'
+  }
+  if (minutes < 60) {
+    return `已连接 ${minutes} 分钟`
+  }
+  return `已连接 ${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分钟`
+}
+
+/**
+ * Reports whether an outstanding access link is still usable.
+ *
+ * Links are stateless signed tokens, so this reflects the last link issued from
+ * the console; one minted elsewhere is invisible here. Links also slide while a
+ * desktop is in use, so an "expiring" label is a floor, not a deadline.
+ */
+function AccessLinkStatus({ expiresAt }: { expiresAt?: string }) {
+  if (!expiresAt) {
+    return <span className="session-badge session-badge--idle">未签发</span>
+  }
+  const remainingMs = Date.parse(expiresAt) - Date.now()
+  if (Number.isNaN(remainingMs) || remainingMs <= 0) {
+    return <span className="session-badge session-badge--expired">已过期</span>
+  }
+  if (remainingMs < 86400000) {
+    const hours = Math.max(1, Math.round(remainingMs / 3600000))
+    return <span className="session-badge session-badge--expiring">剩 {hours} 小时</span>
+  }
+  // Rounded, not floored: a freshly issued 30-day link should read "剩 30 天"
+  // rather than "剩 29 天" because a few milliseconds have already elapsed.
+  const days = Math.round(remainingMs / 86400000)
+  return <span className="session-badge session-badge--valid">剩 {days} 天</span>
+}
+
+function describeGPU(gpu: WorkspaceSummary['gpu']) {
+  if (!gpu) {
+    return '—'
+  }
+  if (gpu.mode === 'Shared') {
+    const cores = gpu.cores ? `${gpu.cores}%` : '默认'
+    const memory = gpu.memoryMiB ? `${gpu.memoryMiB}MiB` : '默认'
+    return `共享 ${cores} / ${memory}`
+  }
+  if (gpu.count) {
+    return `独占 ${gpu.count}`
+  }
+  return '—'
+}
+
 function accessValue(workspace: WorkspaceSummary) {
   return workspace.url || (workspace.nodePort ? String(workspace.nodePort) : '')
+}
+
+/** CSV so a hundred links can be pasted straight into a spreadsheet. */
+function formatAccessLinkExport(links: AccessLink[]) {
+  const header = '命名空间,工作区,访问链接,有效期至'
+  const rows = links.map((link) =>
+    [link.namespace, link.name, link.url, new Date(link.expiresAt).toLocaleString()]
+      .map((field) => `"${String(field).replace(/"/gu, '""')}"`)
+      .join(','),
+  )
+  return [header, ...rows].join('\n')
 }
 
 function formatCredentialExport(
@@ -374,16 +614,20 @@ function formatCredentialExport(
     credentials: { password: string; username: string }
     workspace: WorkspaceSummary
   }>,
+  links: AccessLink[] = [],
 ) {
+  const linkByKey = new Map(links.map((link) => [`${link.namespace}/${link.name}`, link.url]))
   return rows
-    .map(({ credentials, workspace }) =>
-      [
-        `${workspace.namespace}/${workspace.name}`,
-        `URL: ${accessValue(workspace) || '—'}`,
-        `用户名: ${credentials.username}`,
-        `密码: ${credentials.password}`,
-      ].join('\n'),
-    )
+    .map(({ credentials, workspace }) => {
+      const key = `${workspace.namespace}/${workspace.name}`
+      return [
+        key,
+        `发给用户的访问链接: ${linkByKey.get(key) ?? '—'}`,
+        `桌面地址(仅管理员可开，勿发给用户): ${accessValue(workspace) || '—'}`,
+        `VNC 用户名: ${credentials.username}`,
+        `VNC 密码: ${credentials.password}`,
+      ].join('\n')
+    })
     .join('\n\n')
 }
 
@@ -395,6 +639,81 @@ function CopyableValue({ copyLabel, value }: { copyLabel: string; value?: string
     <span className="copyable-value">
       <span title={value}>{value}</span>
       <CopyButton label={copyLabel} value={value} />
+    </span>
+  )
+}
+
+/**
+ * Copies a freshly signed link for one desktop.
+ *
+ * This replaced a column that showed the workspace's raw /desktop/ URL. That
+ * address only opens for someone who already holds a grant or an administrator
+ * session, so every time it was copied and forwarded the recipient was told
+ * their access had expired — when in fact they had never been given a usable
+ * link at all. The console must not offer an address that cannot be handed on.
+ */
+function CopyAccessLinkButton({
+  onCopied,
+  workspace,
+}: {
+  onCopied: (message: string) => void
+  workspace: WorkspaceSummary
+}) {
+  const [busy, setBusy] = useState(false)
+  // Held only when the copy silently failed, so the link can still be taken by
+  // hand rather than being lost behind a button that reported success.
+  const [fallbackLink, setFallbackLink] = useState('')
+
+  async function copy() {
+    setBusy(true)
+    setFallbackLink('')
+    try {
+      const link = await createAccessLink(workspace.namespace, workspace.name)
+      const expires = new Date(link.expiresAt).toLocaleDateString()
+      if (await copyToClipboard(link.url)) {
+        onCopied(`已复制 ${workspace.name} 的访问链接，有效期至 ${expires}，可直接发给用户`)
+        return
+      }
+      setFallbackLink(link.url)
+      onCopied(`浏览器阻止了自动复制，请手动复制 ${workspace.name} 的链接（有效期至 ${expires}）`)
+    } catch {
+      onCopied(`生成 ${workspace.name} 的访问链接失败，请重试`)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // A second click is a fresh user gesture, which is exactly what the legacy
+  // copy path needs and what the first click could not provide: the link had to
+  // be fetched first, and the gesture does not survive the await.
+  function copyHeldLink() {
+    void copyToClipboard(fallbackLink).then((copied) => {
+      onCopied(
+        copied
+          ? `已复制 ${workspace.name} 的访问链接`
+          : `仍无法自动复制，请手动选中下面的链接复制`,
+      )
+    })
+  }
+
+  return (
+    <span className="inline-actions">
+      <button disabled={busy} onClick={() => void copy()} type="button">
+        {busy ? '生成中…' : '复制访问链接'}
+      </button>
+      {fallbackLink ? (
+        <>
+          <button onClick={copyHeldLink} type="button">
+            点此复制
+          </button>
+          {/*
+            Rendered as text rather than an input on purpose. Selecting a page
+            with Ctrl+A does not pick up the value of an input element, so a
+            link shown that way went missing from whatever the operator pasted.
+          */}
+          <code className="fallback-link">{fallbackLink}</code>
+        </>
+      ) : null}
     </span>
   )
 }

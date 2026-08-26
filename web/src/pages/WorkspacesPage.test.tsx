@@ -62,7 +62,7 @@ it('renders workspace fields and reflects filters in the API query', async () =>
           },
           {
             accessType: 'Ingress',
-            gpu: { count: 0 },
+            gpu: { cores: 3, memoryMiB: 700, mode: 'Shared' },
             image: 'kasmweb/firefox:1.16.0',
             name: 'browser-stopped',
             namespace: 'team-b',
@@ -88,20 +88,25 @@ it('renders workspace fields and reflects filters in the API query', async () =>
   expect(screen.getByText('team-a')).toBeVisible()
   expect(screen.getAllByText('Running').length).toBeGreaterThan(0)
   expect(screen.getByText('kasmweb/chromium:1.16.0')).toBeVisible()
-  expect(screen.getByText('https://203.0.113.10:30901')).toBeVisible()
-  await userEvent.click(
+  // The raw /desktop/ address must not be offered for copying. It only opens
+  // for someone who already holds a grant, so every time it was forwarded the
+  // recipient was told their access had expired.
+  expect(screen.queryByText('https://203.0.113.10:30901')).not.toBeInTheDocument()
+  expect(
     within(screen.getByRole('row', { name: /browser-1/ })).getByRole('button', {
-      name: '复制访问 browser-1',
+      name: '复制访问链接',
     }),
-  )
-  expect(writeText).toHaveBeenCalledWith('https://203.0.113.10:30901')
+  ).toBeVisible()
   await userEvent.click(
     within(screen.getByRole('row', { name: /browser-1/ })).getByRole('button', {
       name: '复制镜像 browser-1',
     }),
   )
   expect(writeText).toHaveBeenCalledWith('kasmweb/chromium:1.16.0')
-  expect(screen.getByText('GPU 1')).toBeVisible()
+  expect(screen.getByText('独占 1')).toBeVisible()
+  // A shared slice carries no device count; reading count alone rendered it as
+  // "—" and hid every GPU-backed seat in the list.
+  expect(screen.getByText('共享 3% / 700MiB')).toBeVisible()
   expect(screen.getByText('vke-node-1')).toBeVisible()
   expect(screen.getByText('2 次')).toBeVisible()
 
@@ -162,6 +167,20 @@ it('supports multi-select bulk actions and credential copying', async () => {
         ],
       }),
     ),
+    http.post('/api/workspaces/access-links', async ({ request }) => {
+      const body = (await request.json()) as {
+        workspaces: Array<{ name: string; namespace: string }>
+      }
+      return HttpResponse.json({
+        success: true,
+        data: body.workspaces.map(({ name, namespace }) => ({
+          expiresAt: '2026-08-15T00:00:00Z',
+          name,
+          namespace,
+          url: `https://portal.example.com/d/${namespace}/${name}?t=token-${name}`,
+        })),
+      })
+    }),
     http.post('/api/workspaces/:namespace/:name/actions/:action', ({ params }) => {
       actionTargets.push(`${params.namespace}/${params.name}:${params.action}`)
       return HttpResponse.json({
@@ -198,20 +217,214 @@ it('supports multi-select bulk actions and credential copying', async () => {
     expect(actionTargets).toEqual(['team-a/browser-1:stop', 'team-a/browser-2:stop']),
   )
 
-  await userEvent.click(screen.getByRole('button', { name: '复制访问与凭据' }))
+  await userEvent.click(screen.getByRole('button', { name: '复制链接+凭据（管理用）' }))
   await waitFor(() =>
     expect(credentialReads).toEqual(['team-a/browser-1', 'team-a/browser-2']),
   )
   expect(writeText).toHaveBeenCalledWith(expect.stringContaining('team-a/browser-1'))
   const copied = writeText.mock.calls.at(-1)?.[0] as string
-  expect(copied).toContain('URL: https://203.0.113.10:30901')
-  expect(copied).toContain('用户名: kasm_user')
-  expect(copied).toContain('密码: pw-browser-1')
+  // The signed link must come first: the desktop address alone always answers
+  // "link expired" for anyone without an operator session.
+  expect(copied).toContain('发给用户的访问链接:')
+  expect(copied.indexOf('发给用户的访问链接:')).toBeLessThan(
+    copied.indexOf('桌面地址(仅管理员可开，勿发给用户):'),
+  )
+  expect(copied).toContain('桌面地址(仅管理员可开，勿发给用户): https://203.0.113.10:30901')
+  expect(copied).toContain('VNC 用户名: kasm_user')
+  expect(copied).toContain('VNC 密码: pw-browser-1')
   expect(copied).toContain('team-a/browser-2')
-  expect(copied).toContain('密码: pw-browser-2')
+  expect(copied).toContain('VNC 密码: pw-browser-2')
 
   await userEvent.click(screen.getByRole('button', { name: '删除所选' }))
   expect(screen.getByRole('dialog', { name: '确认删除所选工作区' })).toBeVisible()
   await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '删除' }))
   await waitFor(() => expect(deletedTargets).toEqual(['team-a/browser-1', 'team-a/browser-2']))
+})
+
+it('shows which desktops are occupied and which are free', async () => {
+  // Arrange: occupancy comes from the portal proxy, so a Running pod with
+  // nobody connected must still read as idle.
+  server.use(
+    http.get('/api/workspaces', () =>
+      HttpResponse.json({
+        success: true,
+        data: [
+          {
+            accessType: 'Portal',
+            image: 'kasm-chromium:1.19.0-lowlatency',
+            name: 'lowlat-01',
+            namespace: 'default',
+            phase: 'Running',
+            session: { active: true, startedAt: new Date().toISOString() },
+          },
+          {
+            accessType: 'Portal',
+            image: 'kasm-chromium:1.19.0-lowlatency',
+            name: 'lowlat-02',
+            namespace: 'default',
+            phase: 'Running',
+          },
+        ],
+      }),
+    ),
+  )
+
+  // Act
+  renderApp('/workspaces')
+
+  // Assert
+  const occupied = await screen.findByRole('row', { name: /lowlat-01/ })
+  expect(within(occupied).getByText('使用中')).toBeInTheDocument()
+
+  const free = screen.getByRole('row', { name: /lowlat-02/ })
+  expect(within(free).getByText('空闲')).toBeInTheDocument()
+})
+
+it('distinguishes a valid access link from an expired one and from none at all', async () => {
+  // Arrange
+  const inThreeDays = new Date(Date.now() + 3 * 86400000).toISOString()
+  const yesterday = new Date(Date.now() - 86400000).toISOString()
+  server.use(
+    http.get('/api/workspaces', () =>
+      HttpResponse.json({
+        success: true,
+        data: [
+          {
+            accessLinkExpiresAt: inThreeDays,
+            accessType: 'Portal',
+            image: 'img',
+            name: 'link-valid',
+            namespace: 'default',
+            phase: 'Running',
+          },
+          {
+            accessLinkExpiresAt: yesterday,
+            accessType: 'Portal',
+            image: 'img',
+            name: 'link-expired',
+            namespace: 'default',
+            phase: 'Running',
+          },
+          {
+            accessType: 'Portal',
+            image: 'img',
+            name: 'link-none',
+            namespace: 'default',
+            phase: 'Running',
+          },
+        ],
+      }),
+    ),
+  )
+
+  // Act
+  renderApp('/workspaces')
+
+  // Assert
+  const valid = await screen.findByRole('row', { name: /link-valid/ })
+  expect(within(valid).getByText('剩 3 天')).toBeInTheDocument()
+
+  const expired = screen.getByRole('row', { name: /link-expired/ })
+  expect(within(expired).getByText('已过期')).toBeInTheDocument()
+
+  const none = screen.getByRole('row', { name: /link-none/ })
+  expect(within(none).getByText('未签发')).toBeInTheDocument()
+})
+
+it('issues a management link for the namespace being viewed', async () => {
+  // Arrange
+  const writeText = vi.fn((value: string) => Promise.resolve(value).then(() => undefined))
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  const requested: Array<{ path: string; body: unknown }> = []
+  server.use(
+    http.get('/api/workspaces', () => HttpResponse.json({ success: true, data: [] })),
+    http.post('/api/operator-links/:namespace', async ({ params, request }) => {
+      requested.push({ body: await request.json(), path: String(params.namespace) })
+      return HttpResponse.json({
+        success: true,
+        data: {
+          expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+          namespace: String(params.namespace),
+          url: 'https://portal.example/ops/team-a?t=signed',
+        },
+      })
+    }),
+  )
+
+  // Act
+  renderApp('/workspaces?namespace=team-a')
+  await userEvent.click(await screen.findByRole('button', { name: '签发并复制管理链接' }))
+
+  // Assert
+  await waitFor(() => expect(requested).toHaveLength(1))
+  expect(requested[0].path).toBe('team-a')
+  expect(requested[0].body).toMatchObject({ ttlHours: 720 })
+  expect(writeText).toHaveBeenCalledWith('https://portal.example/ops/team-a?t=signed')
+})
+
+it('refuses to issue a management link without a namespace', async () => {
+  // Arrange: the link grants authority over a whole namespace, so guessing one
+  // would hand out access to desktops the operator was not looking at.
+  const calls: string[] = []
+  server.use(
+    http.get('/api/workspaces', () => HttpResponse.json({ success: true, data: [] })),
+    http.post('/api/operator-links/:namespace', ({ params }) => {
+      calls.push(String(params.namespace))
+      return HttpResponse.json({ success: true, data: {} })
+    }),
+  )
+
+  // Act
+  renderApp('/workspaces')
+  await userEvent.click(await screen.findByRole('button', { name: '签发并复制管理链接' }))
+
+  // Assert
+  expect(await screen.findByText(/请先在上方筛选一个命名空间/)).toBeInTheDocument()
+  expect(calls).toHaveLength(0)
+})
+
+it('copies a signed link that a user can open directly', async () => {
+  // Arrange: whatever the console offers for copying has to work when pasted
+  // into somebody else's browser.
+  const writeText = vi.fn((value: string) => Promise.resolve(value).then(() => undefined))
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } })
+  server.use(
+    http.get('/api/workspaces', () =>
+      HttpResponse.json({
+        success: true,
+        data: [
+          {
+            accessType: 'Portal',
+            image: 'img',
+            name: 'desk-1',
+            namespace: 'default',
+            phase: 'Running',
+            url: 'https://portal.example/desktop/default/desk-1/?path=x',
+          },
+        ],
+      }),
+    ),
+    http.post('/api/workspaces/:namespace/:name/access-link', () =>
+      HttpResponse.json({
+        success: true,
+        data: {
+          expiresAt: new Date(Date.now() + 30 * 86400000).toISOString(),
+          name: 'desk-1',
+          namespace: 'default',
+          url: 'https://portal.example/d/default/desk-1?t=signed-token',
+        },
+      }),
+    ),
+  )
+
+  // Act
+  renderApp('/workspaces')
+  const row = await screen.findByRole('row', { name: /desk-1/ })
+  await userEvent.click(within(row).getByRole('button', { name: '复制访问链接' }))
+
+  // Assert: the signed link, not the desktop address
+  await waitFor(() =>
+    expect(writeText).toHaveBeenCalledWith('https://portal.example/d/default/desk-1?t=signed-token'),
+  )
+  expect(writeText).not.toHaveBeenCalledWith(expect.stringContaining('/desktop/'))
 })

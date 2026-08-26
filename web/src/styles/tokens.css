@@ -358,6 +358,63 @@ h1 {
   padding: 4px 8px;
 }
 
+/* Desktop occupancy. Deliberately quieter than the phase badge: a desktop
+   being in use is normal operation, not a state that needs attention. */
+.session-badge {
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 8px;
+  white-space: nowrap;
+}
+
+.session-badge--active {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.session-badge--idle {
+  background: transparent;
+  color: var(--muted, #8c959f);
+  font-weight: 500;
+}
+
+.fallback-link {
+  background: #f6f8fa;
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+  display: inline-block;
+  font-size: 12px;
+  max-width: 30rem;
+  overflow-wrap: anywhere;
+  padding: 3px 6px;
+  /* Selectable as ordinary text so a page-wide select-all includes it. */
+  user-select: all;
+}
+
+@media (prefers-color-scheme: dark) {
+  .fallback-link {
+    background: #21262d;
+    border-color: #30363d;
+  }
+}
+
+.session-badge--valid {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.session-badge--expiring {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.session-badge--expired {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
 .status-running {
   background: #dcfce7;
   color: var(--running);

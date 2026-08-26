@@ -21,6 +21,7 @@ import (
 )
 
 type workspaceHandler struct {
+	sessions            DesktopSessionLister
 	service             platform.WorkspaceService
 	permissionInitImage string
 }
@@ -45,7 +46,38 @@ func (handler workspaceHandler) list(writer http.ResponseWriter, request *http.R
 		writePlatformError(writer, err)
 		return
 	}
+	handler.attachSessions(request, workspaces)
 	writeSuccess(writer, http.StatusOK, workspaces)
+}
+
+// attachSessions annotates the listing with live desktop occupancy.
+//
+// Occupancy is read in one call rather than per workspace so that a hundred
+// desktops stay a single round trip, and a failure is swallowed: not knowing
+// who is connected is a missing column, not a reason to fail the page.
+func (handler workspaceHandler) attachSessions(
+	request *http.Request,
+	workspaces []platform.WorkspaceSummary,
+) {
+	if handler.sessions == nil || len(workspaces) == 0 {
+		return
+	}
+	sessions, err := handler.sessions.List(request.Context())
+	if err != nil {
+		return
+	}
+	for index := range workspaces {
+		key := workspaces[index].Namespace + "/" + workspaces[index].Name
+		session, ok := sessions[key]
+		if !ok {
+			continue
+		}
+		workspaces[index].Session = &platform.WorkspaceSessionView{
+			Active:    true,
+			StartedAt: session.StartedAt,
+			LastSeen:  session.RenewedAt,
+		}
+	}
 }
 
 func (handler workspaceHandler) create(writer http.ResponseWriter, request *http.Request) {
