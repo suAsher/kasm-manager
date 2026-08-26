@@ -29,9 +29,12 @@ type operatorHandler struct {
 // sees whether anyone is on them. Handing them a way to open somebody else's
 // session is a different, larger decision than the one being made here.
 type operatorDesktop struct {
-	Name      string    `json:"name"`
-	Phase     string    `json:"phase,omitempty"`
-	InUse     bool      `json:"inUse"`
+	Name  string `json:"name"`
+	Phase string `json:"phase,omitempty"`
+	InUse bool   `json:"inUse"`
+	// ClientIP tells a coordinator which colleague is on a desktop, which is
+	// otherwise only answerable by asking the room.
+	ClientIP  string    `json:"clientIp,omitempty"`
 	StartedAt time.Time `json:"startedAt,omitempty"`
 }
 
@@ -104,6 +107,7 @@ func (handler operatorHandler) list(writer http.ResponseWriter, request *http.Re
 		if session, ok := sessions[workspace.Namespace+"/"+workspace.Name]; ok {
 			desktop.InUse = true
 			desktop.StartedAt = session.StartedAt
+			desktop.ClientIP = session.ClientIP
 		}
 		desktops = append(desktops, desktop)
 	}

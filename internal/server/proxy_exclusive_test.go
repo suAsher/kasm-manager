@@ -21,11 +21,12 @@ import (
 // The lease semantics themselves are covered in internal/platform; what matters
 // here is that the proxy consults the registry at the right moments.
 type stubSessionRegistry struct {
-	mutex    sync.Mutex
-	holders  map[string]string
-	claims   int
-	releases int
-	failWith error
+	mutex        sync.Mutex
+	holders      map[string]string
+	claims       int
+	releases     int
+	lastClientIP string
+	failWith     error
 }
 
 func newStubSessionRegistry() *stubSessionRegistry {
@@ -34,8 +35,9 @@ func newStubSessionRegistry() *stubSessionRegistry {
 
 func (registry *stubSessionRegistry) Claim(
 	_ context.Context,
-	namespace, name, holder string,
+	namespace, name, holder, clientIP string,
 ) (platform.DesktopSession, bool, error) {
+	registry.lastClientIP = clientIP
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 	registry.claims++
@@ -53,6 +55,27 @@ func (registry *stubSessionRegistry) Claim(
 		}, false, nil
 	}
 	registry.holders[key] = holder
+	return platform.DesktopSession{
+		Namespace: namespace,
+		Name:      name,
+		Holder:    holder,
+		RenewedAt: time.Now().UTC(),
+	}, true, nil
+}
+
+func (registry *stubSessionRegistry) Peek(
+	_ context.Context,
+	namespace, name string,
+) (platform.DesktopSession, bool, error) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if registry.failWith != nil {
+		return platform.DesktopSession{}, false, registry.failWith
+	}
+	holder, taken := registry.holders[namespace+"/"+name]
+	if !taken {
+		return platform.DesktopSession{}, false, nil
+	}
 	return platform.DesktopSession{
 		Namespace: namespace,
 		Name:      name,
@@ -90,6 +113,12 @@ func (registry *stubSessionRegistry) heldBy(namespace, name string) string {
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
 	return registry.holders[namespace+"/"+name]
+}
+
+func (registry *stubSessionRegistry) clientIP() string {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	return registry.lastClientIP
 }
 
 func (registry *stubSessionRegistry) claimCount() int {
@@ -334,7 +363,7 @@ type blockingSessionRegistry struct{ stubSessionRegistry }
 
 func (registry *blockingSessionRegistry) Claim(
 	ctx context.Context,
-	_, _, _ string,
+	_, _, _, _ string,
 ) (platform.DesktopSession, bool, error) {
 	<-ctx.Done()
 	return platform.DesktopSession{}, false, ctx.Err()
@@ -502,5 +531,123 @@ func TestUnauthorisedDesktopTellsPeopleWhichProblemTheyHave(t *testing.T) {
 				t.Fatalf("page does not say %q", test.wantText)
 			}
 		})
+	}
+}
+
+// TestBusyDesktopIsExplainedOnThePage covers the reason this check moved off the
+// WebSocket handshake. A browser does not expose a failed handshake's status to
+// the page, so refusing there reaches the user as the VNC client's generic
+// "cannot reach the server" — indistinguishable from the desktop being down.
+func TestBusyDesktopIsExplainedOnThePage(t *testing.T) {
+	// Arrange: somebody else already holds it
+	registry := newStubSessionRegistry()
+	hold := make(chan struct{})
+	defer close(hold)
+	portal, grants := exclusivePortal(t, fakeRouteResolver{route: upstreamHoldingWebSocket(t, hold)}, registry)
+	incumbent, _ := openDesktopStream(t, portal, mustGrant(t, grants), "browser-a")
+	defer incumbent.Close()
+
+	request, _ := http.NewRequest(http.MethodGet, portal.URL+"/desktop/test/desk-1/?path=x", nil)
+	request.AddCookie(&http.Cookie{Name: grantCookieName, Value: mustGrant(t, grants)})
+	request.AddCookie(&http.Cookie{Name: desktopHolderCookieName, Value: "browser-b"})
+	request.Header.Set("Sec-Fetch-Mode", "navigate")
+	request.Header.Set("Accept", "text/html")
+
+	// Act
+	response, err := (&http.Client{}).Do(request)
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+
+	// Assert
+	if response.StatusCode != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", response.StatusCode)
+	}
+	if !strings.Contains(string(body), "桌面正在使用中") {
+		t.Fatalf("page does not explain the desktop is in use: %s", body)
+	}
+	// Reading occupancy must not have taken it from the incumbent.
+	if registry.heldBy("test", "desk-1") != "browser-a" {
+		t.Fatalf("holder = %q, want the incumbent browser-a", registry.heldBy("test", "desk-1"))
+	}
+}
+
+func TestTheHolderSeesTheirOwnDesktopNotABusyPage(t *testing.T) {
+	// Arrange: refreshing your own desktop must not tell you it is occupied.
+	registry := newStubSessionRegistry()
+	hold := make(chan struct{})
+	defer close(hold)
+	recorded := &recordedUpstreamRequest{}
+	portal, grants := exclusivePortal(t, fakeRouteResolver{route: startUpstreamWorkspace(t, recorded)}, registry)
+	token := mustGrant(t, grants)
+	if _, _, err := registry.Claim(context.Background(), "test", "desk-1", "browser-a", ""); err != nil {
+		t.Fatalf("Claim() error = %v", err)
+	}
+
+	request, _ := http.NewRequest(http.MethodGet, portal.URL+"/desktop/test/desk-1/?path=x", nil)
+	request.AddCookie(&http.Cookie{Name: grantCookieName, Value: token})
+	request.AddCookie(&http.Cookie{Name: desktopHolderCookieName, Value: "browser-a"})
+	request.Header.Set("Sec-Fetch-Mode", "navigate")
+	request.Header.Set("Accept", "text/html")
+
+	// Act
+	response, err := (&http.Client{}).Do(request)
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	defer response.Body.Close()
+
+	// Assert
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 for the holder's own desktop", response.StatusCode)
+	}
+}
+
+func mustGrant(t *testing.T, grants *security.GrantManager) string {
+	t.Helper()
+	token, _, err := grants.New("test", "desk-1", "tester", 0)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	return token
+}
+
+func TestClaimRecordsTheForwardedClientAddress(t *testing.T) {
+	// Arrange: the load balancer in front of this deployment does not reliably
+	// preserve the source address, so RemoteAddr alone shows a node rather than
+	// a person. The forwarded header is preferred for display.
+	hold := make(chan struct{})
+	defer close(hold)
+	registry := newStubSessionRegistry()
+	portal, grants := exclusivePortal(t, fakeRouteResolver{route: upstreamHoldingWebSocket(t, hold)}, registry)
+	token := mustGrant(t, grants)
+
+	connection, err := net.Dial("tcp", strings.TrimPrefix(portal.URL, "http://"))
+	if err != nil {
+		t.Fatalf("Dial() error = %v", err)
+	}
+	defer connection.Close()
+
+	// Act
+	_, _ = fmt.Fprintf(
+		connection,
+		"GET /desktop/test/desk-1/websockify HTTP/1.1\r\nHost: portal\r\n"+
+			"Upgrade: websocket\r\nConnection: Upgrade\r\n"+
+			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"+
+			"X-Forwarded-For: 203.0.113.7, 10.0.0.1\r\n"+
+			"Cookie: %s=%s; %s=browser-a\r\n\r\n",
+		grantCookieName, token, desktopHolderCookieName,
+	)
+	_ = connection.SetReadDeadline(time.Now().Add(5 * time.Second))
+	buffer := make([]byte, 256)
+	if _, err := connection.Read(buffer); err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+
+	// Assert: the originating client, not the intermediary
+	if got := registry.clientIP(); got != "203.0.113.7" {
+		t.Fatalf("recorded client = %q, want 203.0.113.7", got)
 	}
 }

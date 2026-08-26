@@ -42,6 +42,10 @@ const operatorConsolePage = `<!doctype html>
  button:hover:not(:disabled) { background:#f3f4f6 }
  button:disabled { opacity:.5; cursor:default }
  #msg { margin:.75rem 0; min-height:1.4em; color:#1d4ed8; font-size:.9rem }
+ .filters { display:flex; gap:.5rem; margin:.5rem 0 1rem }
+ .filters button { font-size:.85rem }
+ .filters button[aria-pressed="true"] { background:#1d4ed8; border-color:#1d4ed8; color:#fff }
+ .ip { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.85rem; color:#57606a }
  @media (prefers-color-scheme: dark) {
    body { background:#0d1117; color:#e6edf3 }
    table { background:#161b22 } th { background:#161b22; color:#9198a1 }
@@ -49,6 +53,8 @@ const operatorConsolePage = `<!doctype html>
    .meta { color:#9198a1 }
    button { background:#21262d; border-color:#30363d; color:#e6edf3 }
    button:hover:not(:disabled) { background:#30363d }
+   .filters button[aria-pressed="true"] { background:#1d4ed8; border-color:#1d4ed8; color:#fff }
+   .ip { color:#9198a1 }
  }
 </style>
 </head>
@@ -57,9 +63,14 @@ const operatorConsolePage = `<!doctype html>
   <h1>桌面管理</h1>
   <span class="meta" id="summary">加载中…</span>
 </header>
+<div class="filters" role="group" aria-label="筛选">
+  <button data-filter="all" aria-pressed="true" type="button">全部</button>
+  <button data-filter="inuse" aria-pressed="false" type="button">仅使用中</button>
+  <button data-filter="idle" aria-pressed="false" type="button">仅空闲</button>
+</div>
 <div id="msg"></div>
 <table>
-  <thead><tr><th>桌面</th><th>状态</th><th>使用情况</th><th>已连接</th><th>操作</th></tr></thead>
+  <thead><tr><th>桌面</th><th>状态</th><th>使用情况</th><th>已连接</th><th>来源</th><th>操作</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
 <script>
@@ -68,6 +79,8 @@ const operatorConsolePage = `<!doctype html>
   var summary = document.getElementById('summary');
   var msg = document.getElementById('msg');
   var busy = {};
+  var filter = 'all';
+  var latest = [];
 
   function minutesSince(iso) {
     if (!iso) return '';
@@ -78,10 +91,16 @@ const operatorConsolePage = `<!doctype html>
   }
 
   function render(list) {
+    latest = list;
     var inUse = list.filter(function (d) { return d.inUse; }).length;
+    // The counts always describe everything, not the current filter: an
+    // operator narrowing to one group still needs to know the whole picture.
     summary.textContent = list.length + ' 台 · 使用中 ' + inUse + ' · 空闲 ' + (list.length - inUse);
+    var shown = list.filter(function (d) {
+      return filter === 'all' || (filter === 'inuse' ? d.inUse : !d.inUse);
+    });
     rows.innerHTML = '';
-    list.forEach(function (d) {
+    shown.forEach(function (d) {
       var tr = document.createElement('tr');
 
       var name = document.createElement('td');
@@ -105,6 +124,11 @@ const operatorConsolePage = `<!doctype html>
       var since = document.createElement('td');
       since.textContent = d.inUse ? minutesSince(d.startedAt) : '—';
       tr.appendChild(since);
+
+      var from = document.createElement('td');
+      from.className = 'ip';
+      from.textContent = d.inUse ? (d.clientIp || '未知') : '—';
+      tr.appendChild(from);
 
       var act = document.createElement('td');
       var btn = document.createElement('button');
@@ -150,6 +174,18 @@ const operatorConsolePage = `<!doctype html>
       .then(function (body) { render((body && body.data) || []); })
       .catch(function () {});
   }
+
+  Array.prototype.forEach.call(document.querySelectorAll('.filters button'), function (btn) {
+    btn.onclick = function () {
+      filter = btn.getAttribute('data-filter');
+      Array.prototype.forEach.call(document.querySelectorAll('.filters button'), function (other) {
+        other.setAttribute('aria-pressed', String(other === btn));
+      });
+      // Re-render from what is already held so the view changes immediately
+      // rather than waiting out the poll.
+      render(latest);
+    };
+  });
 
   load();
   setInterval(load, 5000);

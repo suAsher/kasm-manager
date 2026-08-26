@@ -32,7 +32,7 @@ func TestClaimTakesAFreeDesktop(t *testing.T) {
 	registry, _ := newSessionRegistry(t, &clock)
 
 	// Act
-	session, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a")
+	session, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", "")
 
 	// Assert
 	if err != nil {
@@ -53,13 +53,13 @@ func TestClaimRejectsASecondBrowserWhileTheFirstIsLive(t *testing.T) {
 	// Arrange
 	clock := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
 	registry, _ := newSessionRegistry(t, &clock)
-	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a"); err != nil {
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", ""); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 
 	// Act: well inside the lease lifetime
 	clock = clock.Add(30 * time.Second)
-	session, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b")
+	session, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b", "")
 
 	// Assert
 	if err != nil {
@@ -77,14 +77,14 @@ func TestClaimIsIdempotentForTheSameBrowser(t *testing.T) {
 	// Arrange: a refresh reconnects the same browser
 	clock := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
 	registry, _ := newSessionRegistry(t, &clock)
-	first, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a")
+	first, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", "")
 	if err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 
 	// Act
 	clock = clock.Add(20 * time.Second)
-	second, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a")
+	second, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", "")
 
 	// Assert
 	if err != nil {
@@ -103,13 +103,13 @@ func TestClaimSeizesAnExpiredDesktop(t *testing.T) {
 	// releasing must not hold the desktop forever.
 	clock := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
 	registry, _ := newSessionRegistry(t, &clock)
-	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a"); err != nil {
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", ""); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 
 	// Act
 	clock = clock.Add(testSessionTTL + time.Second)
-	session, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b")
+	session, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b", "")
 
 	// Assert
 	if err != nil {
@@ -127,11 +127,11 @@ func TestRenewFailsAfterBeingDisplaced(t *testing.T) {
 	// Arrange
 	clock := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
 	registry, _ := newSessionRegistry(t, &clock)
-	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a"); err != nil {
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", ""); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 	clock = clock.Add(testSessionTTL + time.Second)
-	if _, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b"); err != nil || !acquired {
+	if _, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b", ""); err != nil || !acquired {
 		t.Fatalf("takeover: acquired=%v err=%v", acquired, err)
 	}
 
@@ -152,11 +152,11 @@ func TestReleaseByADisplacedHolderKeepsTheSuccessor(t *testing.T) {
 	// must not evict the browser that has since taken the desktop.
 	clock := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
 	registry, _ := newSessionRegistry(t, &clock)
-	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a"); err != nil {
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", ""); err != nil {
 		t.Fatalf("first claim: %v", err)
 	}
 	clock = clock.Add(testSessionTTL + time.Second)
-	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b"); err != nil {
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b", ""); err != nil {
 		t.Fatalf("takeover: %v", err)
 	}
 
@@ -183,7 +183,7 @@ func TestReleaseFreesTheDesktopImmediately(t *testing.T) {
 	// Arrange
 	clock := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
 	registry, _ := newSessionRegistry(t, &clock)
-	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a"); err != nil {
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", ""); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 
@@ -194,7 +194,7 @@ func TestReleaseFreesTheDesktopImmediately(t *testing.T) {
 
 	// Assert: the next browser gets in without waiting out the lease
 	clock = clock.Add(time.Second)
-	_, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b")
+	_, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-b", "")
 	if err != nil {
 		t.Fatalf("claim after release: %v", err)
 	}
@@ -207,7 +207,7 @@ func TestListOmitsExpiredSessions(t *testing.T) {
 	// Arrange
 	clock := time.Date(2026, 8, 17, 10, 0, 0, 0, time.UTC)
 	registry, _ := newSessionRegistry(t, &clock)
-	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a"); err != nil {
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", ""); err != nil {
 		t.Fatalf("claim: %v", err)
 	}
 
@@ -230,10 +230,10 @@ func TestDistinctWorkspacesDoNotShareALease(t *testing.T) {
 	registry, _ := newSessionRegistry(t, &clock)
 
 	// Act
-	if _, acquired, err := registry.Claim(context.Background(), "a-b", "c", "browser-a"); err != nil || !acquired {
+	if _, acquired, err := registry.Claim(context.Background(), "a-b", "c", "browser-a", ""); err != nil || !acquired {
 		t.Fatalf("claim a-b/c: acquired=%v err=%v", acquired, err)
 	}
-	_, acquired, err := registry.Claim(context.Background(), "a", "b-c", "browser-b")
+	_, acquired, err := registry.Claim(context.Background(), "a", "b-c", "browser-b", "")
 
 	// Assert
 	if err != nil {
@@ -241,5 +241,60 @@ func TestDistinctWorkspacesDoNotShareALease(t *testing.T) {
 	}
 	if !acquired {
 		t.Fatal("a different workspace was reported busy, so their leases collided")
+	}
+}
+
+func TestClaimRecordsWhereTheViewerConnectedFrom(t *testing.T) {
+	// Arrange: an operator looking at an occupied desktop needs to know which
+	// colleague is on it, which is otherwise only answerable by asking the room.
+	clock := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
+	registry, _ := newSessionRegistry(t, &clock)
+
+	// Act
+	session, acquired, err := registry.Claim(
+		context.Background(), "default", "lowlat-01", "browser-a", "203.0.113.7",
+	)
+
+	// Assert
+	if err != nil || !acquired {
+		t.Fatalf("claim: acquired=%v err=%v", acquired, err)
+	}
+	if session.ClientIP != "203.0.113.7" {
+		t.Fatalf("ClientIP = %q, want 203.0.113.7", session.ClientIP)
+	}
+
+	// And it survives a read by another replica.
+	peeked, live, err := registry.Peek(context.Background(), "default", "lowlat-01")
+	if err != nil || !live {
+		t.Fatalf("peek: live=%v err=%v", live, err)
+	}
+	if peeked.ClientIP != "203.0.113.7" {
+		t.Fatalf("peeked ClientIP = %q, want 203.0.113.7", peeked.ClientIP)
+	}
+}
+
+func TestTakeoverRecordsTheNewViewersAddress(t *testing.T) {
+	// Arrange: after an expired seat is seized, the address shown must be the
+	// person now on the desktop, not the one who left.
+	clock := time.Date(2026, 8, 26, 10, 0, 0, 0, time.UTC)
+	registry, _ := newSessionRegistry(t, &clock)
+	if _, _, err := registry.Claim(
+		context.Background(), "default", "lowlat-01", "browser-a", "203.0.113.7",
+	); err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+
+	// Act
+	clock = clock.Add(testSessionTTL + time.Second)
+	session, acquired, err := registry.Claim(
+		context.Background(), "default", "lowlat-01", "browser-b", "198.51.100.4",
+	)
+
+	// Assert
+	if err != nil || !acquired {
+		t.Fatalf("takeover: acquired=%v err=%v", acquired, err)
+	}
+	if session.ClientIP != "198.51.100.4" {
+		t.Fatalf("ClientIP = %q, want the new viewer's address", session.ClientIP)
 	}
 }

@@ -21,10 +21,14 @@ import (
 // each up to 253 characters, and concatenating them would both overflow the
 // limit and make "a-b"/"c" indistinguishable from "a"/"b-c".
 const (
-	SessionLeaseKindLabel      = "kasm.wellspiking.ai/lease"
-	SessionLeaseKindValue      = "desktop-session"
-	SessionWorkspaceNSLabel    = "kasm.wellspiking.ai/workspace-namespace"
-	SessionWorkspaceNameLabel  = "kasm.wellspiking.ai/workspace"
+	SessionLeaseKindLabel     = "kasm.wellspiking.ai/lease"
+	SessionLeaseKindValue     = "desktop-session"
+	SessionWorkspaceNSLabel   = "kasm.wellspiking.ai/workspace-namespace"
+	SessionWorkspaceNameLabel = "kasm.wellspiking.ai/workspace"
+	// SessionClientAnnotation records where the viewer connected from. An
+	// annotation rather than a label: an address is not a selector, and labels
+	// reject the characters an IPv6 address contains.
+	SessionClientAnnotation    = "kasm.wellspiking.ai/client"
 	defaultSessionLeaseSeconds = 90
 )
 
@@ -38,6 +42,10 @@ type DesktopSession struct {
 	Namespace string
 	Name      string
 	Holder    string
+	// ClientIP is where the viewer connected from, as the manager observed it.
+	// Recorded so an operator can tell which colleague is on a desktop instead
+	// of having to ask the room.
+	ClientIP  string
 	StartedAt time.Time
 	RenewedAt time.Time
 }
@@ -91,6 +99,7 @@ func (registry *SessionRegistry) Claim(
 	namespace string,
 	name string,
 	holder string,
+	clientIP string,
 ) (DesktopSession, bool, error) {
 	if holder == "" {
 		return DesktopSession{}, false, fmt.Errorf("session holder is required")
@@ -103,12 +112,12 @@ func (registry *SessionRegistry) Claim(
 	existing := &coordinationv1.Lease{}
 	err := registry.client.Get(ctx, key, existing)
 	if apierrors.IsNotFound(err) {
-		lease := registry.newLease(key.Name, namespace, name, holder)
+		lease := registry.newLease(key.Name, namespace, name, holder, clientIP)
 		if err := registry.client.Create(ctx, lease); err != nil {
 			if apierrors.IsAlreadyExists(err) {
 				// Another replica created it between the Get and the Create.
 				// Re-read rather than guess who won.
-				return registry.claimExisting(ctx, key, namespace, name, holder)
+				return registry.claimExisting(ctx, key, namespace, name, holder, clientIP)
 			}
 			return DesktopSession{}, false, fmt.Errorf("create session lease: %w", err)
 		}
@@ -117,7 +126,7 @@ func (registry *SessionRegistry) Claim(
 	if err != nil {
 		return DesktopSession{}, false, fmt.Errorf("read session lease: %w", err)
 	}
-	return registry.takeOver(ctx, existing, namespace, name, holder)
+	return registry.takeOver(ctx, existing, namespace, name, holder, clientIP)
 }
 
 func (registry *SessionRegistry) claimExisting(
@@ -126,12 +135,13 @@ func (registry *SessionRegistry) claimExisting(
 	namespace string,
 	name string,
 	holder string,
+	clientIP string,
 ) (DesktopSession, bool, error) {
 	existing := &coordinationv1.Lease{}
 	if err := registry.client.Get(ctx, key, existing); err != nil {
 		return DesktopSession{}, false, fmt.Errorf("read session lease: %w", err)
 	}
-	return registry.takeOver(ctx, existing, namespace, name, holder)
+	return registry.takeOver(ctx, existing, namespace, name, holder, clientIP)
 }
 
 // takeOver renews the caller's own lease or seizes an expired one, and
@@ -142,6 +152,7 @@ func (registry *SessionRegistry) takeOver(
 	namespace string,
 	name string,
 	holder string,
+	clientIP string,
 ) (DesktopSession, bool, error) {
 	current := sessionFromLease(lease)
 	mine := current.Holder == holder
@@ -152,6 +163,12 @@ func (registry *SessionRegistry) takeOver(
 	now := metav1.NewMicroTime(registry.now().UTC())
 	updated := lease.DeepCopy()
 	updated.Labels = sessionLeaseLabels(namespace, name)
+	if clientIP != "" {
+		if updated.Annotations == nil {
+			updated.Annotations = map[string]string{}
+		}
+		updated.Annotations[SessionClientAnnotation] = clientIP
+	}
 	updated.Spec.HolderIdentity = &holder
 	updated.Spec.LeaseDurationSeconds = registry.leaseSeconds()
 	updated.Spec.RenewTime = &now
@@ -232,6 +249,32 @@ func (registry *SessionRegistry) Release(
 	return nil
 }
 
+// Peek reports who currently holds a desktop without taking or disturbing it.
+//
+// The page load needs this: claiming there would take the seat from whoever is
+// actually connected, and not checking at all leaves the visitor to discover the
+// refusal at the WebSocket handshake, where a browser does not expose the status
+// code to the page and every failure looks the same.
+func (registry *SessionRegistry) Peek(
+	ctx context.Context,
+	namespace string,
+	name string,
+) (DesktopSession, bool, error) {
+	key := types.NamespacedName{
+		Namespace: registry.namespace,
+		Name:      sessionLeaseName(namespace, name),
+	}
+	lease := &coordinationv1.Lease{}
+	if err := registry.client.Get(ctx, key, lease); err != nil {
+		if apierrors.IsNotFound(err) {
+			return DesktopSession{}, false, nil
+		}
+		return DesktopSession{}, false, fmt.Errorf("read session lease: %w", err)
+	}
+	session := sessionFromLease(lease)
+	return session, registry.isLive(session), nil
+}
+
 // List returns the live sessions keyed by "namespace/name". Expired leases are
 // omitted so that callers never render a desktop as occupied by a client that
 // has gone away.
@@ -276,13 +319,19 @@ func (registry *SessionRegistry) newLease(
 	namespace string,
 	name string,
 	holder string,
+	clientIP string,
 ) *coordinationv1.Lease {
 	now := metav1.NewMicroTime(registry.now().UTC())
+	annotations := map[string]string{}
+	if clientIP != "" {
+		annotations[SessionClientAnnotation] = clientIP
+	}
 	return &coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      leaseName,
-			Namespace: registry.namespace,
-			Labels:    sessionLeaseLabels(namespace, name),
+			Name:        leaseName,
+			Namespace:   registry.namespace,
+			Labels:      sessionLeaseLabels(namespace, name),
+			Annotations: annotations,
 		},
 		Spec: coordinationv1.LeaseSpec{
 			HolderIdentity:       &holder,
@@ -305,6 +354,7 @@ func sessionFromLease(lease *coordinationv1.Lease) DesktopSession {
 	session := DesktopSession{
 		Namespace: lease.Labels[SessionWorkspaceNSLabel],
 		Name:      lease.Labels[SessionWorkspaceNameLabel],
+		ClientIP:  lease.Annotations[SessionClientAnnotation],
 	}
 	if lease.Spec.HolderIdentity != nil {
 		session.Holder = *lease.Spec.HolderIdentity

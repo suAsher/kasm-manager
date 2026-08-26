@@ -34,7 +34,8 @@ type DesktopSessionLister interface {
 // DesktopSessionRegistry arbitrates who may hold a desktop.
 // Implemented by platform.SessionRegistry.
 type DesktopSessionRegistry interface {
-	Claim(ctx context.Context, namespace, name, holder string) (platform.DesktopSession, bool, error)
+	Claim(ctx context.Context, namespace, name, holder, clientIP string) (platform.DesktopSession, bool, error)
+	Peek(ctx context.Context, namespace, name string) (platform.DesktopSession, bool, error)
 	Renew(ctx context.Context, namespace, name, holder string) (bool, error)
 	Release(ctx context.Context, namespace, name, holder string) error
 	TTL() time.Duration
@@ -161,6 +162,16 @@ func (handler *proxyHandler) serve(writer http.ResponseWriter, request *http.Req
 		_ = controller.SetReadDeadline(time.Time{})
 	}
 
+	// Turn a second visitor away here, on the page, rather than at the
+	// handshake. The refusal is identical either way, but a browser does not
+	// hand the WebSocket's status code to the page, so a rejection there
+	// surfaces as the client's generic "cannot reach the server" — which reads
+	// as a fault rather than as somebody else being on the desktop.
+	if isBrowserNavigation(request) &&
+		handler.occupiedByOther(writer, request, namespace, name, holder) {
+		return
+	}
+
 	if isWebSocketUpgrade(request) {
 		release, ok := handler.holdDesktop(writer, request, namespace, name, holder)
 		if !ok {
@@ -178,6 +189,29 @@ func (handler *proxyHandler) serve(writer http.ResponseWriter, request *http.Req
 		prefix: prefix,
 	})
 	handler.proxy.ServeHTTP(writer, request.WithContext(routed))
+}
+
+// occupiedByOther renders the busy page when somebody else holds the desktop,
+// and reports whether it did. It only ever reads: taking the seat on a page load
+// would evict the person actually connected.
+func (handler *proxyHandler) occupiedByOther(
+	writer http.ResponseWriter,
+	request *http.Request,
+	namespace string,
+	name string,
+	holder string,
+) bool {
+	if handler.sessions == nil || holder == "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(request.Context(), desktopClaimTimeout)
+	defer cancel()
+	session, live, err := handler.sessions.Peek(ctx, namespace, name)
+	if err != nil || !live || session.Holder == holder {
+		return false
+	}
+	writeDesktopBusyPage(writer, handler.freesIn(session))
+	return true
 }
 
 // holdDesktop claims the desktop for the duration of one stream.
@@ -205,7 +239,9 @@ func (handler *proxyHandler) holdDesktop(
 	// is a few seconds before the stream is allowed through anyway.
 	claimCtx, cancel := context.WithTimeout(request.Context(), desktopClaimTimeout)
 	defer cancel()
-	session, acquired, err := handler.sessions.Claim(claimCtx, namespace, name, holder)
+	session, acquired, err := handler.sessions.Claim(
+		claimCtx, namespace, name, holder, desktopClientAddress(request),
+	)
 	if err != nil {
 		return func() {}, true
 	}
@@ -266,6 +302,24 @@ func (handler *proxyHandler) freesIn(session platform.DesktopSession) time.Durat
 		return 0
 	}
 	return remaining
+}
+
+// desktopClientAddress reports where a viewer connected from, for display to an
+// operator trying to work out who is on a desktop.
+//
+// It prefers the forwarded address because the load balancer in front of this
+// deployment does not always preserve the source address, which leaves
+// RemoteAddr showing a node rather than a person. That header is client-settable
+// in principle, so this value is only ever shown — never used to decide access.
+func desktopClientAddress(request *http.Request) string {
+	forwarded := request.Header.Get("X-Forwarded-For")
+	if forwarded != "" {
+		first, _, _ := strings.Cut(forwarded, ",")
+		if candidate := strings.TrimSpace(first); candidate != "" {
+			return candidate
+		}
+	}
+	return clientIP(request)
 }
 
 // isWebSocketUpgrade reports whether this request opens the desktop stream. Only
