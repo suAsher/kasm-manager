@@ -136,7 +136,7 @@ func TestRenewFailsAfterBeingDisplaced(t *testing.T) {
 	}
 
 	// Act
-	renewed, err := registry.Renew(context.Background(), "default", "lowlat-01", "browser-a")
+	renewed, err := registry.Renew(context.Background(), "default", "lowlat-01", "browser-a", false)
 
 	// Assert
 	if err != nil {
@@ -296,5 +296,88 @@ func TestTakeoverRecordsTheNewViewersAddress(t *testing.T) {
 	}
 	if session.ClientIP != "198.51.100.4" {
 		t.Fatalf("ClientIP = %q, want the new viewer's address", session.ClientIP)
+	}
+}
+
+func TestRenewRecordsTrafficOnlyWhenTheStreamCarriedSomething(t *testing.T) {
+	// Arrange: the timestamp is what tells an operator whether a held desktop is
+	// being used or merely occupied, so a quiet renewal must not refresh it.
+	clock := time.Date(2026, 8, 26, 9, 0, 0, 0, time.UTC)
+	registry, _ := newSessionRegistry(t, &clock)
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-a", ""); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	claimedAt := clock
+
+	// Act: a renewal with nothing flowing behind it.
+	clock = clock.Add(30 * time.Second)
+	if _, err := registry.Renew(context.Background(), "default", "lowlat-01", "browser-a", false); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+
+	// Assert
+	session, _, err := registry.Peek(context.Background(), "default", "lowlat-01")
+	if err != nil {
+		t.Fatalf("peek: %v", err)
+	}
+	if !session.LastTrafficAt.Equal(claimedAt) {
+		t.Fatalf("lastTrafficAt = %v, want it left at %v", session.LastTrafficAt, claimedAt)
+	}
+
+	// Act: and one with traffic.
+	clock = clock.Add(30 * time.Second)
+	if _, err := registry.Renew(context.Background(), "default", "lowlat-01", "browser-a", true); err != nil {
+		t.Fatalf("renew: %v", err)
+	}
+
+	// Assert
+	session, _, err = registry.Peek(context.Background(), "default", "lowlat-01")
+	if err != nil {
+		t.Fatalf("peek: %v", err)
+	}
+	if !session.LastTrafficAt.Equal(clock) {
+		t.Fatalf("lastTrafficAt = %v, want %v", session.LastTrafficAt, clock)
+	}
+}
+
+func TestReleaseAnyFreesASeatHeldBySomebodyElse(t *testing.T) {
+	// Arrange: this is the operator override. Holder-scoped Release cannot do it,
+	// and before it existed the only remedy was restarting the desktop.
+	clock := time.Date(2026, 8, 26, 9, 0, 0, 0, time.UTC)
+	registry, _ := newSessionRegistry(t, &clock)
+	if _, _, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-gone", ""); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+
+	// Act
+	if err := registry.ReleaseAny(context.Background(), "default", "lowlat-01"); err != nil {
+		t.Fatalf("releaseAny: %v", err)
+	}
+
+	// Assert
+	if _, live, err := registry.Peek(context.Background(), "default", "lowlat-01"); err != nil || live {
+		t.Fatalf("seat still held after ReleaseAny (live=%v, err=%v)", live, err)
+	}
+	session, acquired, err := registry.Claim(context.Background(), "default", "lowlat-01", "browser-next", "")
+	if err != nil || !acquired {
+		t.Fatalf("next viewer could not claim the freed desktop: %v", err)
+	}
+	if session.Holder != "browser-next" {
+		t.Fatalf("holder = %q, want browser-next", session.Holder)
+	}
+}
+
+func TestReleaseAnyIsQuietWhenNobodyHoldsTheDesktop(t *testing.T) {
+	// Arrange: an operator clicking release on a seat that just freed itself
+	// should see success, not an error about a lease they never knew existed.
+	clock := time.Date(2026, 8, 26, 9, 0, 0, 0, time.UTC)
+	registry, _ := newSessionRegistry(t, &clock)
+
+	// Act
+	err := registry.ReleaseAny(context.Background(), "default", "never-used")
+
+	// Assert
+	if err != nil {
+		t.Fatalf("ReleaseAny on a free desktop returned %v", err)
 	}
 }

@@ -21,6 +21,10 @@ const (
 type operatorHandler struct {
 	auth     authHandler
 	sessions DesktopSessionLister
+	// releaser frees a seat without touching the desktop behind it. Separate
+	// from sessions because listing occupancy and overriding it are different
+	// powers, and only the registry can grant the second one.
+	releaser DesktopSessionReleaser
 }
 
 // operatorDesktop is the whole view a coordinator gets of one desktop.
@@ -36,6 +40,11 @@ type operatorDesktop struct {
 	// otherwise only answerable by asking the room.
 	ClientIP  string    `json:"clientIp,omitempty"`
 	StartedAt time.Time `json:"startedAt,omitempty"`
+	// LastTrafficAt is when the stream last carried bytes. A seat held with no
+	// traffic behind it is the signature of a browser that went away without
+	// the connection noticing — the one case where taking the seat back is the
+	// right thing to do rather than an interruption.
+	LastTrafficAt time.Time `json:"lastTrafficAt,omitempty"`
 }
 
 // redeem exchanges a signed operator link for a namespace-scoped cookie.
@@ -108,6 +117,7 @@ func (handler operatorHandler) list(writer http.ResponseWriter, request *http.Re
 			desktop.InUse = true
 			desktop.StartedAt = session.StartedAt
 			desktop.ClientIP = session.ClientIP
+			desktop.LastTrafficAt = session.LastTrafficAt
 		}
 		desktops = append(desktops, desktop)
 	}
@@ -115,7 +125,47 @@ func (handler operatorHandler) list(writer http.ResponseWriter, request *http.Re
 	writeSuccess(writer, http.StatusOK, desktops)
 }
 
-// restart power-cycles one desktop. It is the only write an operator can make.
+// release frees a seat whose holder is gone, leaving the desktop running.
+//
+// It exists because until now the only remedy for a stuck seat was a restart,
+// which throws away whatever was open on the desktop. Nearly every stuck seat is
+// a browser that closed without the connection closing; the desktop behind it is
+// fine. Releasing costs the holder nothing if they are genuinely still there —
+// their next heartbeat reclaims a free desktop.
+func (handler operatorHandler) release(writer http.ResponseWriter, request *http.Request) {
+	namespace := chi.URLParam(request, "namespace")
+	name := chi.URLParam(request, "name")
+	if !handler.authorize(request, namespace) {
+		writeError(writer, http.StatusForbidden, "FORBIDDEN", "This management link is no longer valid")
+		return
+	}
+	if request.Header.Get("X-Requested-With") == "" {
+		writeError(writer, http.StatusForbidden, "FORBIDDEN", "Missing request marker")
+		return
+	}
+	if handler.releaser == nil {
+		writeError(
+			writer,
+			http.StatusServiceUnavailable,
+			"SESSIONS_UNAVAILABLE",
+			"Session tracking is not enabled",
+		)
+		return
+	}
+	if err := handler.releaser.ReleaseAny(request.Context(), namespace, name); err != nil {
+		writeError(writer, http.StatusBadGateway, "RELEASE_FAILED", "The seat could not be released")
+		return
+	}
+	logSessionEvent(SessionEvent{
+		Namespace: namespace,
+		Workspace: name,
+		Outcome:   sessionOutcomeReleased,
+	})
+	setNoStore(writer)
+	writeSuccess(writer, http.StatusOK, map[string]string{"name": name, "action": "release"})
+}
+
+// restart power-cycles one desktop.
 func (handler operatorHandler) restart(writer http.ResponseWriter, request *http.Request) {
 	namespace := chi.URLParam(request, "namespace")
 	name := chi.URLParam(request, "name")

@@ -189,6 +189,7 @@ func NewRouter(config Config) (http.Handler, error) {
 			)
 			router.Get("/api/namespaces", operationsHandler.namespaces)
 			router.Get("/api/cluster/capabilities", operationsHandler.capabilities)
+			router.Get("/api/cluster/node-alerts", operationsHandler.nodeAlerts)
 			router.Get("/api/settings", operationsHandler.getSettings)
 			router.With(handler.requireCSRF).Patch("/api/settings", operationsHandler.updateSettings)
 			router.Get("/api/audit-events", operationsHandler.auditEvents)
@@ -247,11 +248,13 @@ func registerOperatorRoutes(router chi.Router, handler authHandler) {
 	operator := operatorHandler{
 		auth:     handler,
 		sessions: handler.config.DesktopSessionLister(),
+		releaser: handler.config.DesktopSessionReleaser(),
 	}
 	router.Get(OperatorPrefix+"/{namespace}", operator.redeem)
 	router.Get(OperatorPrefix+"/{namespace}/", operator.page)
 	router.Get(OperatorPrefix+"/{namespace}/desktops", operator.list)
 	router.Post(OperatorPrefix+"/{namespace}/desktops/{name}/restart", operator.restart)
+	router.Post(OperatorPrefix+"/{namespace}/desktops/{name}/release", operator.release)
 }
 
 // registerOperatorLinkRoutes mounts the administrator API that mints operator
@@ -317,4 +320,15 @@ func (config Config) DesktopSessionLister() DesktopSessionLister {
 		return nil
 	}
 	return lister
+}
+
+// DesktopSessionReleaser exposes the operator's seat override, on the same
+// terms: nil when no registry is configured, so the handler can say so instead
+// of appearing to succeed.
+func (config Config) DesktopSessionReleaser() DesktopSessionReleaser {
+	releaser, ok := config.DesktopSessions.(DesktopSessionReleaser)
+	if !ok || config.DesktopSessions == nil {
+		return nil
+	}
+	return releaser
 }

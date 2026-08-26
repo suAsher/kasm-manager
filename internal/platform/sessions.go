@@ -28,7 +28,11 @@ const (
 	// SessionClientAnnotation records where the viewer connected from. An
 	// annotation rather than a label: an address is not a selector, and labels
 	// reject the characters an IPv6 address contains.
-	SessionClientAnnotation    = "kasm.wellspiking.ai/client"
+	SessionClientAnnotation = "kasm.wellspiking.ai/client"
+	// SessionTrafficAnnotation records when the stream last carried anything.
+	// A held desktop with no traffic behind it looks identical to one somebody
+	// is reading quietly, and only one of the two wants intervention.
+	SessionTrafficAnnotation   = "kasm.wellspiking.ai/last-traffic"
 	defaultSessionLeaseSeconds = 90
 )
 
@@ -45,9 +49,12 @@ type DesktopSession struct {
 	// ClientIP is where the viewer connected from, as the manager observed it.
 	// Recorded so an operator can tell which colleague is on a desktop instead
 	// of having to ask the room.
-	ClientIP  string
-	StartedAt time.Time
-	RenewedAt time.Time
+	ClientIP string
+	// LastTrafficAt is when the stream last carried bytes. Zero means nothing
+	// has been observed since the session started.
+	LastTrafficAt time.Time
+	StartedAt     time.Time
+	RenewedAt     time.Time
 }
 
 // SessionRegistry tracks desktop occupancy in Kubernetes Leases.
@@ -163,10 +170,11 @@ func (registry *SessionRegistry) takeOver(
 	now := metav1.NewMicroTime(registry.now().UTC())
 	updated := lease.DeepCopy()
 	updated.Labels = sessionLeaseLabels(namespace, name)
+	if updated.Annotations == nil {
+		updated.Annotations = map[string]string{}
+	}
+	updated.Annotations[SessionTrafficAnnotation] = now.UTC().Format(time.RFC3339)
 	if clientIP != "" {
-		if updated.Annotations == nil {
-			updated.Annotations = map[string]string{}
-		}
 		updated.Annotations[SessionClientAnnotation] = clientIP
 	}
 	updated.Spec.HolderIdentity = &holder
@@ -188,11 +196,14 @@ func (registry *SessionRegistry) takeOver(
 
 // Renew extends a lease the caller still holds. It reports false when the
 // desktop has been taken over, which tells the caller its stream is stale.
+// Renew extends a lease the caller still holds, and records whether the stream
+// carried anything since the previous renewal.
 func (registry *SessionRegistry) Renew(
 	ctx context.Context,
 	namespace string,
 	name string,
 	holder string,
+	sawTraffic bool,
 ) (bool, error) {
 	key := types.NamespacedName{
 		Namespace: registry.namespace,
@@ -211,6 +222,12 @@ func (registry *SessionRegistry) Renew(
 	now := metav1.NewMicroTime(registry.now().UTC())
 	lease.Spec.RenewTime = &now
 	lease.Spec.LeaseDurationSeconds = registry.leaseSeconds()
+	if sawTraffic {
+		if lease.Annotations == nil {
+			lease.Annotations = map[string]string{}
+		}
+		lease.Annotations[SessionTrafficAnnotation] = now.UTC().Format(time.RFC3339)
+	}
 	if err := registry.client.Update(ctx, lease); err != nil {
 		if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
 			return false, nil
@@ -322,7 +339,9 @@ func (registry *SessionRegistry) newLease(
 	clientIP string,
 ) *coordinationv1.Lease {
 	now := metav1.NewMicroTime(registry.now().UTC())
-	annotations := map[string]string{}
+	annotations := map[string]string{
+		SessionTrafficAnnotation: registry.now().UTC().Format(time.RFC3339),
+	}
 	if clientIP != "" {
 		annotations[SessionClientAnnotation] = clientIP
 	}
@@ -365,6 +384,11 @@ func sessionFromLease(lease *coordinationv1.Lease) DesktopSession {
 	if lease.Spec.RenewTime != nil {
 		session.RenewedAt = lease.Spec.RenewTime.Time.UTC()
 	}
+	if raw := lease.Annotations[SessionTrafficAnnotation]; raw != "" {
+		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			session.LastTrafficAt = parsed.UTC()
+		}
+	}
 	return session
 }
 
@@ -398,6 +422,34 @@ func (manager *WorkspaceManager) RecordAccessLink(
 		expiresAt.UTC().Format(time.RFC3339)
 	if err := manager.Client.Patch(ctx, updated, client.MergeFrom(workspace)); err != nil {
 		return mapClientError(err)
+	}
+	return nil
+}
+
+// ReleaseAny frees a desktop regardless of who holds it.
+//
+// Separate from Release, which is deliberately holder-scoped so a stream that
+// ends after being displaced cannot evict its successor. This is the operator's
+// override for a seat held by a browser that is no longer there — the remedy
+// that used to require restarting the desktop and discarding its contents.
+func (registry *SessionRegistry) ReleaseAny(
+	ctx context.Context,
+	namespace string,
+	name string,
+) error {
+	key := types.NamespacedName{
+		Namespace: registry.namespace,
+		Name:      sessionLeaseName(namespace, name),
+	}
+	lease := &coordinationv1.Lease{}
+	if err := registry.client.Get(ctx, key, lease); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if err := registry.client.Delete(ctx, lease, client.Preconditions{
+		UID:             &lease.UID,
+		ResourceVersion: &lease.ResourceVersion,
+	}); err != nil {
+		return client.IgnoreNotFound(err)
 	}
 	return nil
 }

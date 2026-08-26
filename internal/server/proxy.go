@@ -31,12 +31,19 @@ type DesktopSessionLister interface {
 	List(ctx context.Context) (map[string]platform.DesktopSession, error)
 }
 
+// DesktopSessionReleaser frees a desktop's seat regardless of who holds it.
+// Split from the registry interface so the operator console is handed exactly
+// this one power and not the ability to claim a desktop for itself.
+type DesktopSessionReleaser interface {
+	ReleaseAny(ctx context.Context, namespace, name string) error
+}
+
 // DesktopSessionRegistry arbitrates who may hold a desktop.
 // Implemented by platform.SessionRegistry.
 type DesktopSessionRegistry interface {
 	Claim(ctx context.Context, namespace, name, holder, clientIP string) (platform.DesktopSession, bool, error)
 	Peek(ctx context.Context, namespace, name string) (platform.DesktopSession, bool, error)
-	Renew(ctx context.Context, namespace, name, holder string) (bool, error)
+	Renew(ctx context.Context, namespace, name, holder string, sawTraffic bool) (bool, error)
 	Release(ctx context.Context, namespace, name, holder string) error
 	TTL() time.Duration
 }
@@ -173,7 +180,11 @@ func (handler *proxyHandler) serve(writer http.ResponseWriter, request *http.Req
 	}
 
 	if isWebSocketUpgrade(request) {
-		release, ok := handler.holdDesktop(writer, request, namespace, name, holder)
+		// Counting bytes on the stream is what lets an operator tell a desktop
+		// somebody is reading from one whose browser died without the network
+		// noticing. Both hold a seat; only one of them should be taken back.
+		activity := newStreamActivity()
+		release, ok := handler.holdDesktop(writer, request, namespace, name, holder, activity)
 		if !ok {
 			return
 		}
@@ -182,6 +193,7 @@ func (handler *proxyHandler) serve(writer http.ResponseWriter, request *http.Req
 		// for desktop streams and nothing else: an asset fetch that happens to
 		// be in flight should not hold a deploy open.
 		defer handler.drain.Begin()()
+		writer = activity.wrap(writer)
 	}
 
 	routed := context.WithValue(request.Context(), routedRequestKey{}, routedRequest{
@@ -230,6 +242,7 @@ func (handler *proxyHandler) holdDesktop(
 	namespace string,
 	name string,
 	holder string,
+	activity *streamActivity,
 ) (func(), bool) {
 	if handler.sessions == nil || holder == "" {
 		return func() {}, true
@@ -239,20 +252,43 @@ func (handler *proxyHandler) holdDesktop(
 	// is a few seconds before the stream is allowed through anyway.
 	claimCtx, cancel := context.WithTimeout(request.Context(), desktopClaimTimeout)
 	defer cancel()
-	session, acquired, err := handler.sessions.Claim(
-		claimCtx, namespace, name, holder, desktopClientAddress(request),
-	)
+	clientIP := desktopClientAddress(request)
+	session, acquired, err := handler.sessions.Claim(claimCtx, namespace, name, holder, clientIP)
 	if err != nil {
 		return func() {}, true
 	}
 	if !acquired {
+		logSessionEvent(SessionEvent{
+			Namespace: namespace,
+			Workspace: name,
+			Holder:    holder,
+			ClientIP:  clientIP,
+			Outcome:   sessionOutcomeRefused,
+		})
 		writeDesktopBusyPage(writer, handler.freesIn(session))
 		return nil, false
 	}
 
-	stop := handler.heartbeat(namespace, name, holder)
+	startedAt := time.Now()
+	logSessionEvent(SessionEvent{
+		Namespace: namespace,
+		Workspace: name,
+		Holder:    holder,
+		ClientIP:  clientIP,
+		Outcome:   sessionOutcomeStarted,
+	})
+
+	stop := handler.heartbeat(namespace, name, holder, activity)
 	return func() {
 		stop()
+		logSessionEvent(SessionEvent{
+			Namespace: namespace,
+			Workspace: name,
+			Holder:    holder,
+			ClientIP:  clientIP,
+			Outcome:   sessionOutcomeEnded,
+			Duration:  time.Since(startedAt),
+		})
 		// The request context is already cancelled once the stream ends, so the
 		// release needs a context of its own or it would never reach the API
 		// server and the seat would stay taken until the lease expired.
@@ -265,7 +301,10 @@ func (handler *proxyHandler) holdDesktop(
 // heartbeat keeps the lease alive while the stream is open. It renews at a
 // third of the lifetime so a single failed renewal — a blip, a leader change —
 // does not drop a desktop out from under someone who is still working.
-func (handler *proxyHandler) heartbeat(namespace, name, holder string) func() {
+func (handler *proxyHandler) heartbeat(
+	namespace, name, holder string,
+	activity *streamActivity,
+) func() {
 	interval := handler.sessions.TTL() / 3
 	if interval < time.Second {
 		interval = time.Second
@@ -280,10 +319,24 @@ func (handler *proxyHandler) heartbeat(namespace, name, holder string) func() {
 				return
 			case <-ticker.C:
 				renewCtx, cancelRenew := context.WithTimeout(ctx, desktopClaimTimeout)
-				renewed, err := handler.sessions.Renew(renewCtx, namespace, name, holder)
+				renewed, err := handler.sessions.Renew(
+					renewCtx,
+					namespace,
+					name,
+					holder,
+					activity.movedSinceLastCheck(),
+				)
 				cancelRenew()
 				if err == nil && !renewed {
 					// Somebody else holds the desktop now; this stream is stale.
+					// Worth a line of its own: a displaced stream is the shape of
+					// a problem, not of somebody leaving.
+					logSessionEvent(SessionEvent{
+						Namespace: namespace,
+						Workspace: name,
+						Holder:    holder,
+						Outcome:   sessionOutcomeDisplaced,
+					})
 					return
 				}
 			}

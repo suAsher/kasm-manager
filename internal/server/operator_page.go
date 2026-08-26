@@ -34,6 +34,9 @@ const operatorConsolePage = `<!doctype html>
  tr:last-child td { border-bottom:none }
  .badge { display:inline-block; border-radius:999px; padding:2px 9px; font-size:.8rem; font-weight:600 }
  .in-use { background:#dbeafe; color:#1d4ed8 }
+ .stale { background:#fee2e2; color:#b91c1c }
+ .note { display:block; margin-top:2px; font-size:.75rem; color:#8c959f }
+ .actions { display:flex; gap:.4rem }
  .idle { color:#8c959f }
  .running { background:#dcfce7; color:#15803d }
  .other { background:#fef3c7; color:#b45309 }
@@ -54,7 +57,7 @@ const operatorConsolePage = `<!doctype html>
    button { background:#21262d; border-color:#30363d; color:#e6edf3 }
    button:hover:not(:disabled) { background:#30363d }
    .filters button[aria-pressed="true"] { background:#1d4ed8; border-color:#1d4ed8; color:#fff }
-   .ip { color:#9198a1 }
+   .ip { color:#9198a1 } .note { color:#6e7681 }
  }
 </style>
 </head>
@@ -67,6 +70,7 @@ const operatorConsolePage = `<!doctype html>
   <button data-filter="all" aria-pressed="true" type="button">全部</button>
   <button data-filter="inuse" aria-pressed="false" type="button">仅使用中</button>
   <button data-filter="idle" aria-pressed="false" type="button">仅空闲</button>
+  <button data-filter="stale" aria-pressed="false" type="button">仅无流量</button>
 </div>
 <div id="msg"></div>
 <table>
@@ -79,6 +83,11 @@ const operatorConsolePage = `<!doctype html>
   var summary = document.getElementById('summary');
   var msg = document.getElementById('msg');
   var busy = {};
+  // Below this, a held desktop with no bytes moving is treated as abandoned
+  // rather than quiet. Five minutes is long enough that reading a still image
+  // or stepping away briefly does not trip it, since the stream carries
+  // keepalives and cursor traffic well inside that window.
+  var STALE_MINUTES = 5;
   var filter = 'all';
   var latest = [];
 
@@ -90,14 +99,34 @@ const operatorConsolePage = `<!doctype html>
     return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
   }
 
+  function minutesElapsed(iso) {
+    if (!iso) return null;
+    var parsed = Date.parse(iso);
+    if (isNaN(parsed)) return null;
+    return Math.max(0, Math.round((Date.now() - parsed) / 60000));
+  }
+
+  // isStale means "held, but nothing has moved over it for a while" — the shape
+  // of a browser that went away without the connection closing.
+  function isStale(d) {
+    if (!d.inUse) return false;
+    var idle = minutesElapsed(d.lastTrafficAt);
+    return idle !== null && idle >= STALE_MINUTES;
+  }
+
   function render(list) {
     latest = list;
     var inUse = list.filter(function (d) { return d.inUse; }).length;
     // The counts always describe everything, not the current filter: an
     // operator narrowing to one group still needs to know the whole picture.
-    summary.textContent = list.length + ' 台 · 使用中 ' + inUse + ' · 空闲 ' + (list.length - inUse);
+    var stale = list.filter(isStale).length;
+    summary.textContent = list.length + ' 台 · 使用中 ' + inUse + ' · 空闲 ' +
+      (list.length - inUse) + (stale ? ' · 无流量 ' + stale : '');
     var shown = list.filter(function (d) {
-      return filter === 'all' || (filter === 'inuse' ? d.inUse : !d.inUse);
+      if (filter === 'all') return true;
+      if (filter === 'inuse') return d.inUse;
+      if (filter === 'stale') return isStale(d);
+      return !d.inUse;
     });
     rows.innerHTML = '';
     shown.forEach(function (d) {
@@ -116,9 +145,16 @@ const operatorConsolePage = `<!doctype html>
 
       var use = document.createElement('td');
       var ub = document.createElement('span');
-      ub.className = d.inUse ? 'badge in-use' : 'idle';
+      var stale = isStale(d);
+      ub.className = d.inUse ? (stale ? 'badge stale' : 'badge in-use') : 'idle';
       ub.textContent = d.inUse ? '使用中' : '空闲';
       use.appendChild(ub);
+      if (stale) {
+        var note = document.createElement('span');
+        note.className = 'note';
+        note.textContent = '无流量 ' + minutesElapsed(d.lastTrafficAt) + ' 分钟';
+        use.appendChild(note);
+      }
       tr.appendChild(use);
 
       var since = document.createElement('td');
@@ -131,34 +167,70 @@ const operatorConsolePage = `<!doctype html>
       tr.appendChild(from);
 
       var act = document.createElement('td');
+      var group = document.createElement('div');
+      group.className = 'actions';
+      if (d.inUse) {
+        // Offered before restart, and first, because it is the lesser remedy:
+        // it frees the seat while leaving whatever is open on the desktop
+        // exactly where it was.
+        var free = document.createElement('button');
+        free.textContent = busy[d.name] ? '处理中…' : '释放占用';
+        free.disabled = !!busy[d.name];
+        free.onclick = function () { release(d.name, stale); };
+        group.appendChild(free);
+      }
       var btn = document.createElement('button');
       btn.textContent = busy[d.name] ? '重启中…' : '重启';
       btn.disabled = !!busy[d.name];
       btn.onclick = function () { restart(d.name, d.inUse); };
-      act.appendChild(btn);
+      group.appendChild(btn);
+      act.appendChild(group);
       tr.appendChild(act);
 
       rows.appendChild(tr);
     });
   }
 
-  function restart(name, inUse) {
-    // Restarting drops whoever is on it, so an occupied desktop asks first.
-    if (inUse && !confirm(name + ' 正在被使用，重启会断开对方。确定吗？')) return;
+  function act(name, path, pending, done, failed) {
     busy[name] = true;
-    msg.textContent = '正在重启 ' + name + '…';
-    fetch('desktops/' + encodeURIComponent(name) + '/restart', {
+    msg.textContent = pending;
+    fetch('desktops/' + encodeURIComponent(name) + '/' + path, {
       method: 'POST',
       headers: { 'X-Requested-With': 'operator-console' }
     }).then(function (r) {
       if (!r.ok) throw new Error(String(r.status));
-      msg.textContent = name + ' 已重启，约十几秒后恢复。';
+      msg.textContent = done;
     }).catch(function () {
-      msg.textContent = name + ' 重启失败，请稍后重试。';
+      msg.textContent = failed;
     }).then(function () {
       delete busy[name];
       load();
     });
+  }
+
+  function release(name, stale) {
+    // Only warn when traffic is still moving: releasing a seat nobody is using
+    // is the ordinary case and should not need a confirmation each time.
+    if (!stale && !confirm(name + ' 仍有流量，可能有人正在使用。仍要释放占用吗？')) return;
+    act(
+      name,
+      'release',
+      '正在释放 ' + name + '…',
+      name + ' 已释放，其他人现在可以连接。',
+      name + ' 释放失败，请稍后重试。'
+    );
+  }
+
+  function restart(name, inUse) {
+    // Restarting drops whoever is on it, so an occupied desktop asks first.
+    if (inUse && !confirm(name + ' 正在被使用，重启会断开对方。确定吗？')) return;
+    act(
+      name,
+      'restart',
+      '正在重启 ' + name + '…',
+      name + ' 已重启，约十几秒后恢复。',
+      name + ' 重启失败，请稍后重试。'
+    );
   }
 
   function load() {

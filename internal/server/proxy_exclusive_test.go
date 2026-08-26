@@ -21,16 +21,22 @@ import (
 // The lease semantics themselves are covered in internal/platform; what matters
 // here is that the proxy consults the registry at the right moments.
 type stubSessionRegistry struct {
-	mutex        sync.Mutex
-	holders      map[string]string
-	claims       int
-	releases     int
-	lastClientIP string
-	failWith     error
+	mutex           sync.Mutex
+	holders         map[string]string
+	claims          int
+	releases        int
+	forcedReleases  int
+	trafficRenewals int
+	traffic         map[string]time.Time
+	lastClientIP    string
+	failWith        error
 }
 
 func newStubSessionRegistry() *stubSessionRegistry {
-	return &stubSessionRegistry{holders: map[string]string{}}
+	return &stubSessionRegistry{
+		holders: map[string]string{},
+		traffic: map[string]time.Time{},
+	}
 }
 
 func (registry *stubSessionRegistry) Claim(
@@ -87,9 +93,13 @@ func (registry *stubSessionRegistry) Peek(
 func (registry *stubSessionRegistry) Renew(
 	_ context.Context,
 	namespace, name, holder string,
+	sawTraffic bool,
 ) (bool, error) {
 	registry.mutex.Lock()
 	defer registry.mutex.Unlock()
+	if sawTraffic {
+		registry.trafficRenewals++
+	}
 	return registry.holders[namespace+"/"+name] == holder, nil
 }
 
@@ -108,6 +118,36 @@ func (registry *stubSessionRegistry) Release(
 }
 
 func (registry *stubSessionRegistry) TTL() time.Duration { return 90 * time.Second }
+
+func (registry *stubSessionRegistry) List(
+	_ context.Context,
+) (map[string]platform.DesktopSession, error) {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	live := map[string]platform.DesktopSession{}
+	for key, holder := range registry.holders {
+		live[key] = platform.DesktopSession{
+			Holder:        holder,
+			RenewedAt:     time.Now().UTC(),
+			LastTrafficAt: registry.traffic[key],
+		}
+	}
+	return live, nil
+}
+
+func (registry *stubSessionRegistry) ReleaseAny(
+	_ context.Context,
+	namespace, name string,
+) error {
+	registry.mutex.Lock()
+	defer registry.mutex.Unlock()
+	if registry.failWith != nil {
+		return registry.failWith
+	}
+	registry.forcedReleases++
+	delete(registry.holders, namespace+"/"+name)
+	return nil
+}
 
 func (registry *stubSessionRegistry) heldBy(namespace, name string) string {
 	registry.mutex.Lock()
