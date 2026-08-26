@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { NavLink, useNavigate } from 'react-router-dom'
 
+import { NodeAlertBanner } from '../components/NodeAlertBanner'
 import { useAuth } from '../auth/auth-context'
 
 const navigation = [
@@ -70,7 +71,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </header>
-        <main className="page">{children}</main>
+        <main className="page">
+          <NodeAlertBanner />
+          {children}
+        </main>
       </div>
     </div>
   )

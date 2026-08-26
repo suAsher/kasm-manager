@@ -111,6 +111,14 @@ export type ClusterCapabilities = {
   storageClasses?: string[]
 }
 
+export type NodeAlert = {
+  condition: string
+  message?: string
+  node: string
+  severity: 'critical' | 'warning'
+  since?: string
+}
+
 export function listTemplates() {
   return api.get<ImageTemplate[]>('/api/templates')
 }
@@ -173,4 +181,8 @@ export function updateSettings(spec: ClusterSettingsSpec) {
 
 export function getCapabilities() {
   return api.get<ClusterCapabilities>('/api/cluster/capabilities')
+}
+
+export function listNodeAlerts() {
+  return api.get<NodeAlert[]>('/api/cluster/node-alerts')
 }

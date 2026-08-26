@@ -183,6 +183,8 @@ type fakeOperationsService struct {
 	discovery           []discovery.ScanResult
 	namespaces          []platform.NamespaceSummary
 	capabilities        *platform.ClusterCapabilities
+	nodeAlerts          []platform.NodeAlert
+	nodeAlertsErr       error
 	settings            *kasmv1alpha1.KasmClusterConfig
 	audits              []kasmv1alpha1.KasmAuditEvent
 	createdTemplate     platform.TemplateRequest
@@ -287,6 +289,12 @@ func (service *fakeOperationsService) Capabilities(
 	context.Context,
 ) (*platform.ClusterCapabilities, error) {
 	return service.capabilities, nil
+}
+
+func (service *fakeOperationsService) NodeAlerts(
+	context.Context,
+) ([]platform.NodeAlert, error) {
+	return service.nodeAlerts, service.nodeAlertsErr
 }
 
 func (service *fakeOperationsService) GetSettings(

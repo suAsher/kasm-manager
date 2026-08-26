@@ -195,6 +195,21 @@ func (handler operationsHandler) capabilities(
 	writeSuccess(writer, http.StatusOK, capabilities)
 }
 
+// nodeAlerts reports node-level trouble to the console. Read-only and cheap: it
+// is polled by every open console tab.
+func (handler operationsHandler) nodeAlerts(
+	writer http.ResponseWriter,
+	request *http.Request,
+) {
+	alerts, err := handler.service.NodeAlerts(request.Context())
+	if err != nil {
+		writePlatformError(writer, err)
+		return
+	}
+	setNoStore(writer)
+	writeSuccess(writer, http.StatusOK, alerts)
+}
+
 func (handler operationsHandler) getSettings(
 	writer http.ResponseWriter,
 	request *http.Request,

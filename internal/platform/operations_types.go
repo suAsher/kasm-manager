@@ -56,6 +56,7 @@ type OperationsService interface {
 	AdoptionPlan(context.Context, AdoptionRequest) (*discovery.AdoptionPlan, error)
 	ListNamespaces(context.Context) ([]NamespaceSummary, error)
 	Capabilities(context.Context) (*ClusterCapabilities, error)
+	NodeAlerts(context.Context) ([]NodeAlert, error)
 	GetSettings(context.Context) (*kasmv1alpha1.KasmClusterConfig, error)
 	UpdateSettings(context.Context, kasmv1alpha1.KasmClusterConfigSpec) (*kasmv1alpha1.KasmClusterConfig, error)
 	ListAuditEvents(context.Context, int) ([]kasmv1alpha1.KasmAuditEvent, error)
