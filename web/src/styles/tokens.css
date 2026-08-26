@@ -288,17 +288,22 @@ h1 {
 .dense-table {
   border-collapse: collapse;
   font-size: 13px;
-  min-width: 1120px;
+  /* Wide enough for every column at its natural width. Below this the panel
+     scrolls horizontally, which is legible; squeezing is not. */
+  min-width: 1480px;
   width: 100%;
 }
 
 .dense-table th,
 .dense-table td {
   border-bottom: 1px solid var(--line);
-  overflow-wrap: anywhere;
   padding: 10px 12px;
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
+  /* Only the image column may break inside a word. Applying this to every cell
+     split short values down the middle — "default" rendered as "defa/ult" and
+     the action buttons stacked one character per line. */
+  white-space: nowrap;
 }
 
 .dense-table th {
@@ -309,7 +314,11 @@ h1 {
 }
 
 .long-cell {
+  max-width: 320px;
   min-width: 220px;
+  /* The one column holding values with no natural break points. */
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .select-cell {

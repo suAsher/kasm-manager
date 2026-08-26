@@ -55,6 +55,9 @@ const OPERATOR_LINK_DAY_CHOICES = [1, 7, 30, 90]
  */
 const WORKSPACE_TRANSITION_POLL_MS = 2_000
 
+/** Narrows the list to desktops somebody is on, or to the free ones. */
+type UsageFilter = 'all' | 'idle' | 'inuse'
+
 /** Phases that settle on their own and need no accelerated polling. */
 const SETTLED_PHASES: ReadonlySet<string> = new Set(['Failed', 'Running', 'Stopped'])
 
@@ -73,6 +76,7 @@ export function WorkspacesPage() {
   const [bulkCopyBusy, setBulkCopyBusy] = useState(false)
   const [bulkMessage, setBulkMessage] = useState('')
   const [operatorLinkDays, setOperatorLinkDays] = useState(OPERATOR_LINK_DEFAULT_DAYS)
+  const [usageFilter, setUsageFilter] = useState<UsageFilter>('all')
   const filters = filtersFromSearch(searchParams)
   const queryClient = useQueryClient()
   const query = useQuery({
@@ -91,7 +95,18 @@ export function WorkspacesPage() {
     // table blanks on every poll.
     placeholderData: (previous) => previous,
   })
-  const workspaces = query.data ?? []
+  const allWorkspaces = query.data ?? []
+  const inUseCount = allWorkspaces.filter((workspace) => workspace.session?.active).length
+  // Occupancy is not part of the API's filter set — it comes from the session
+  // leases the listing is annotated with — so it is narrowed here rather than
+  // being pushed into the query.
+  const workspaces = allWorkspaces.filter((workspace) => {
+    if (usageFilter === 'all') {
+      return true
+    }
+    const inUse = Boolean(workspace.session?.active)
+    return usageFilter === 'inuse' ? inUse : !inUse
+  })
   const selectedWorkspaces = workspaces.filter((workspace) =>
     selectedKeys.has(workspaceKey(workspace)),
   )
@@ -326,6 +341,17 @@ export function WorkspacesPage() {
             <option value="Failed">Failed</option>
           </select>
         </label>
+        <label>
+          使用状态
+          <select
+            onChange={(event) => setUsageFilter(event.target.value as UsageFilter)}
+            value={usageFilter}
+          >
+            <option value="all">全部</option>
+            <option value="inuse">仅使用中</option>
+            <option value="idle">仅空闲</option>
+          </select>
+        </label>
         <label className="checkbox-label">
           <input
             checked={Boolean(filters.gpu)}
@@ -334,6 +360,9 @@ export function WorkspacesPage() {
           />
           仅 GPU
         </label>
+        <span className="muted">
+          {`共 ${allWorkspaces.length} 台 · 使用中 ${inUseCount} · 空闲 ${allWorkspaces.length - inUseCount}`}
+        </span>
       </div>
       {bulkMessage ? (
         <p className="muted" role="status">
@@ -414,7 +443,7 @@ export function WorkspacesPage() {
               <th>阶段</th>
               <th>镜像</th>
               <th>使用状态</th>
-              <th>访问链接</th>
+              <th>链接有效期</th>
               <th>访问链接</th>
               <th>GPU</th>
               <th>节点</th>

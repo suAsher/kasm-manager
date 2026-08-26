@@ -14,7 +14,7 @@ replicaCount: 3
 
 image:
   repository: registry.cn-shanghai.aliyuncs.com/ashersu/kasm-manager
-  tag: v0.7.0
+  tag: v0.7.2
   pullPolicy: IfNotPresent
 
 workspace:

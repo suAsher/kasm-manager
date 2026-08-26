@@ -428,3 +428,49 @@ it('copies a signed link that a user can open directly', async () => {
   )
   expect(writeText).not.toHaveBeenCalledWith(expect.stringContaining('/desktop/'))
 })
+
+it('filters the list by whether somebody is on the desktop', async () => {
+  // Arrange: counting occupied desktops by eye down a list of a hundred is not
+  // a thing to ask of an operator.
+  server.use(
+    http.get('/api/workspaces', () =>
+      HttpResponse.json({
+        success: true,
+        data: [
+          {
+            accessType: 'Portal',
+            image: 'img',
+            name: 'busy-one',
+            namespace: 'default',
+            phase: 'Running',
+            session: { active: true, startedAt: new Date().toISOString() },
+          },
+          {
+            accessType: 'Portal',
+            image: 'img',
+            name: 'free-one',
+            namespace: 'default',
+            phase: 'Running',
+          },
+        ],
+      }),
+    ),
+  )
+
+  // Act
+  renderApp('/workspaces')
+  expect(await screen.findByRole('link', { name: /busy-one/ })).toBeVisible()
+  // The counts describe everything, so they stay put while the view narrows.
+  expect(screen.getByText(/共 2 台 · 使用中 1 · 空闲 1/)).toBeVisible()
+
+  await userEvent.selectOptions(screen.getByLabelText('使用状态'), 'inuse')
+
+  // Assert
+  expect(screen.getByRole('link', { name: /busy-one/ })).toBeVisible()
+  expect(screen.queryByRole('link', { name: /free-one/ })).not.toBeInTheDocument()
+  expect(screen.getByText(/共 2 台 · 使用中 1 · 空闲 1/)).toBeVisible()
+
+  await userEvent.selectOptions(screen.getByLabelText('使用状态'), 'idle')
+  expect(screen.getByRole('link', { name: /free-one/ })).toBeVisible()
+  expect(screen.queryByRole('link', { name: /busy-one/ })).not.toBeInTheDocument()
+})
