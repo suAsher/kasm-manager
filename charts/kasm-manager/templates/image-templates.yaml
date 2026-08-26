@@ -16,6 +16,10 @@ spec:
   defaultResources:
 {{ toYaml .defaultResources | indent 4 }}
 {{ end }}
+{{- with .defaultEnv }}
+  defaultEnv:
+{{ toYaml . | indent 4 }}
+{{- end }}
   defaultStorageSize: {{ .defaultStorageSize | quote }}
   capabilities:
     {{- toYaml .capabilities | nindent 4 }}

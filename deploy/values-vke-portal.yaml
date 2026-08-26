@@ -1,0 +1,289 @@
+# Kasm Manager on VKE：统一门户 + mGPU 共享 + 100 席容量
+#
+# 前置条件（缺一不可）：
+#   1. 三台 GPU 节点已打标 vke.node.gpu.schedule=mgpu，且节点池配置里也改了；
+#   2. 节点 allocatable 里能看到 vke.volcengine.com/mgpu-core 与 mgpu-memory；
+#   3. Secret kasm-manager-portal-tls 已存在（见下方 tls 段的说明）。
+#
+# 部署：
+#   helm upgrade --install kasm-manager charts/kasm-manager \
+#     -n kasm-manager-system -f deploy/values-vke-portal.yaml
+
+# 代理是无状态的，按带宽横向扩；controller 仍由 leader election 保证单活。
+replicaCount: 3
+
+image:
+  repository: registry.cn-shanghai.aliyuncs.com/ashersu/kasm-manager
+  tag: v0.6.3
+  pullPolicy: IfNotPresent
+
+workspace:
+  # PVC 模式下 fix-permissions initContainer 用的镜像，需要包含 sh / mkdir / chown
+  permissionInitImage: harbor.wellspiking.ai/hub/busybox:1.36
+
+admin:
+  existingSecret: kasm-manager-admin
+  createSecret: false
+
+# 门户走 HTTPS 后必须打开，__Host- / __Secure- Cookie 前缀依赖 Secure 属性。
+auth:
+  secureCookies: true
+
+# 这个集群里 cert-manager 已经被卸载（cert-manager namespace 为空，只剩 CRD 和一个
+# 状态陈旧的 ClusterIssuer），Certificate 不会被签发。所以用手工签的自签证书：
+#
+#   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+#     -keyout tls.key -out tls.crt -days 3650 -config san.cnf   # SAN 里放 IP
+#   kubectl -n kasm-manager-system create secret tls kasm-manager-portal-tls \
+#     --cert=tls.crt --key=tls.key
+#
+# issuerRef 留空 -> 不渲染 Certificate 资源，直接挂载现成 Secret。
+# 以后装回 cert-manager 或换自有域名，把 issuerRef 填上、existingSecret 清空即可。
+tls:
+  enabled: true
+  existingSecret: kasm-manager-portal-tls
+  issuerRef:
+    name: ""
+  ipAddresses:
+    - 118.196.147.103
+  dnsNames: []
+
+# 用户入口：只有 /d/ 和 /desktop/，控制台和 /api/ 在这个地址上不存在（404）。
+service:
+  type: LoadBalancer
+  port: 443
+  loadBalancerIP: "118.196.147.103"
+  nodePort: null
+
+# 管理入口：独立监听 + 独立 Service。走 NodePort，地址是
+#   https://118.196.147.184:30443
+# 和门户是不同的 host:port，用户不会误撞进来。证书 SAN 里已包含这个 IP。
+#
+# 以后上域名时：把这里改成 LoadBalancer（或挂 Ingress），
+# console.example.com -> 这个 Service，desktop.example.com -> 上面那个，
+# 并建议配上 loadBalancerSourceRanges 限制办公网来源。
+console:
+  separateListener: true
+  service:
+    type: NodePort
+    port: 443
+    nodePort: 30443
+
+# 反代必须能到工作区 Pod 的 6901，否则门户直接 502。
+networkPolicy:
+  enabled: true
+  apiServerCIDR: 0.0.0.0/0
+  allowWorkspaceEgress: true
+  workspacePorts:
+    - 6901
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+clusterConfig:
+  defaultStorageClass: ebs-ssd
+  defaultDiskSize: 20Gi
+  defaultShmSize: 1Gi
+  # 存量 NodePort 工作区迁移完之前保留这两项。
+  nodePortMin: 30000
+  nodePortMax: 32767
+  externalNodeAddress: "118.196.147.184"
+  gpuResourceName: nvidia.com/gpu
+  gpuRuntimeClassName: ""
+  ingressClassName: ""
+  domainSuffix: ""
+  tlsSecretName: ""
+  portal:
+    baseURL: "https://118.196.147.103"
+    # 30 天。用户只要在用就自动续期，链接发一次就行；
+    # 只有超过 30 天没打开过的桌面才需要重新发链接。
+    accessLinkTTL: 720h
+  # 独占：第二个人连同一个桌面会被拒绝，避免链接被转发后两人抢同一块屏幕。
+  # 配套保障是门户对入站连接开了 30 秒 TCP keepalive —— 合盖/断网这类
+  # 不发 FIN 的客户端约 5 分钟内被回收，用户不会被自己的僵尸连接锁死。
+  # 没有开 idleTimeout：它会把只看不操作的用户也断掉，代价比它解决的问题大。
+  session:
+    # Exclusivity is enforced by the portal proxy's lease, not by Xvnc's
+    # NeverShared — see internal/builders/session.go for why.
+    exclusive: true
+    # Reclaims a seat from somebody who left a tab open. "Idle" means no
+    # keyboard or mouse input, so a person reading a static screen is also
+    # disconnected; they get a notice and reconnect by refreshing, and the
+    # desktop keeps its state.
+    idleTimeout: 30m
+  sharedGPU:
+    enabled: true
+    coreResourceName: vke.volcengine.com/mgpu-core
+    memoryResourceName: vke.volcengine.com/mgpu-memory
+    defaultCores: 3
+    defaultMemoryMiB: 700
+    nodeSelector:
+      vke.node.gpu.schedule: mgpu
+    driverCapabilities: all
+    visibleDevices: all
+    eglCard: /dev/dri/card1
+    renderDevice: /dev/dri/renderD128
+
+# 66 vCPU / 270 GiB / 73 GiB 显存 ÷ 100 席。把 chromium 的 request 调回
+# 2000m / 4Gi 会让同样三台节点只排得下约 33 席。
+imageTemplates:
+  # ── 标准档：100 席用这个。保持镜像的低带宽默认，最省资源 ──
+  - name: chromium
+    description: 标准桌面 · 省带宽 · 共享 GPU 3%/700MiB
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultResources:
+      cpuRequest: 500m
+      cpuLimit: "4"
+      memoryRequest: 2Gi
+      memoryLimit: 6Gi
+      gpu:
+        mode: Shared
+        cores: 3
+        memoryMiB: 700
+    defaultStorageSize: 20Gi
+    capabilities: [chromium, desktop]
+
+  # ── 低延迟档：内网使用、嫌卡就用这个 ──
+  - name: chromium-smooth
+    description: 低延迟桌面 · 60fps 高画质 · 共享 GPU 5%/1024MiB
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultEnv:
+      # 镜像默认 PreferBandwidth=1，即"牺牲延迟和画质换带宽"（Xvnc 自身默认是 0）。
+      # 关掉它并抬高动态画质下限，是操作跟手与否的主要开关。
+      - name: VNCOPTIONS
+        value: "-PreferBandwidth=0 -DynamicQualityMin=7 -DynamicQualityMax=9"
+      # 镜像默认 24，内网带宽足够时 60 明显更跟手。
+      - name: MAX_FRAME_RATE
+        value: "60"
+    defaultResources:
+      cpuRequest: "1"
+      cpuLimit: "6"
+      memoryRequest: 3Gi
+      memoryLimit: 8Gi
+      gpu:
+        mode: Shared
+        cores: 3
+        memoryMiB: 700
+    defaultStorageSize: 20Gi
+    capabilities: [chromium, desktop, low-latency]
+
+  # ── 点云 / 3D：实测 300 万点 60fps 那档 ──
+  - name: chromium-heavy
+    description: 点云/3D · 低延迟 · 共享 GPU 20%/6144MiB
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultEnv:
+      # 镜像默认 PreferBandwidth=1，即"牺牲延迟和画质换带宽"（Xvnc 自身默认是 0）。
+      # 关掉它并抬高动态画质下限，是操作跟手与否的主要开关。
+      - name: VNCOPTIONS
+        value: "-PreferBandwidth=0 -DynamicQualityMin=7 -DynamicQualityMax=9"
+      # 镜像默认 24，内网带宽足够时 60 明显更跟手。
+      - name: MAX_FRAME_RATE
+        value: "60"
+    defaultResources:
+      cpuRequest: "2"
+      cpuLimit: "8"
+      memoryRequest: 6Gi
+      memoryLimit: 12Gi
+      gpu:
+        mode: Shared
+        cores: 20
+        memoryMiB: 6144
+    defaultStorageSize: 20Gi
+    capabilities: [chromium, desktop, gpu-heavy, low-latency]
+
+  # ── 1.19.0 基线：省带宽默认，和 chromium 只差镜像版本 ──
+  #    与 chromium 对比 = 纯粹看镜像版本的影响
+  - name: chromium-1-19
+    description: Chromium 1.19.0 · 省带宽默认（对照组）
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium:1.19.0
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultResources:
+      cpuRequest: 500m
+      cpuLimit: "4"
+      memoryRequest: 2Gi
+      memoryLimit: 6Gi
+      gpu:
+        mode: Shared
+        cores: 3
+        memoryMiB: 700
+    defaultStorageSize: 20Gi
+    capabilities: [chromium, desktop, preview]
+
+  # ── 1.19.0 + 低延迟：和 chromium-smooth 只差镜像版本 ──
+  - name: chromium-1-19-smooth
+    description: Chromium 1.19.0 · 低延迟 60fps · 共享 GPU 5%/1024MiB
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium:1.19.0
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultEnv:
+      # 镜像默认 PreferBandwidth=1，即"牺牲延迟和画质换带宽"（Xvnc 自身默认是 0）。
+      # 关掉它并抬高动态画质下限，是操作跟手与否的主要开关。
+      - name: VNCOPTIONS
+        value: "-PreferBandwidth=0 -DynamicQualityMin=7 -DynamicQualityMax=9"
+      # 镜像默认 24，内网带宽足够时 60 明显更跟手。
+      - name: MAX_FRAME_RATE
+        value: "60"
+    defaultResources:
+      cpuRequest: "1"
+      cpuLimit: "6"
+      memoryRequest: 3Gi
+      memoryLimit: 8Gi
+      gpu:
+        mode: Shared
+        cores: 5
+        memoryMiB: 1024
+    defaultStorageSize: 20Gi
+    capabilities: [chromium, desktop, low-latency, preview]
+
+  # ── 定制低延迟镜像：帧率 24→60、拖动不降采样 ──
+  #    上游客户端 JS 把 frameRate=24 和 960x540 降采样硬编码，且连接时下发覆盖
+  #    服务端配置，所以只能改镜像。用 crane 在官方 1.19.0 上追加一层覆盖那个
+  #    bundle，未重建镜像。实测 25fps→50fps，带宽 9.2→14.3 Mbps。
+  #    上游升级后需重新打补丁：见 docs/latency-report.md
+  - name: chromium-lowlatency
+    description: 定制低延迟 · 50fps · 拖动不降采样 · 共享 GPU 5%/1024MiB
+    image:
+      repository: registry.cn-shanghai.aliyuncs.com/ashersu/kasm-chromium:1.19.0-ll3
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultResources:
+      cpuRequest: "1"
+      cpuLimit: "6"
+      memoryRequest: 3Gi
+      memoryLimit: 8Gi
+      gpu:
+        mode: Shared
+        cores: 3
+        memoryMiB: 700
+    defaultStorageSize: 20Gi
+    capabilities: [chromium, desktop, low-latency]
+
+  # ── 纯 CPU 档：不占 GPU，给只做图片标注、不碰 3D 的用户 ──
+  - name: chromium-cpu
+    description: 纯 CPU 桌面 · 不占用 GPU 切片
+    image:
+      repository: harbor.wellspiking.ai/hub/kasmweb/chromium@sha256:511af8e5f326e6eac84e7659a0bca831762d4f1a4effa3d60cd1d72ffe7a3af2
+      pullPolicy: IfNotPresent
+    healthMode: Compatible
+    defaultResources:
+      cpuRequest: 500m
+      cpuLimit: "4"
+      memoryRequest: 2Gi
+      memoryLimit: 6Gi
+      gpu:
+        mode: None
+    defaultStorageSize: 20Gi
+    capabilities: [chromium, desktop]

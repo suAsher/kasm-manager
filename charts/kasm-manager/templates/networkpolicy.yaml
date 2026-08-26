@@ -15,7 +15,11 @@ spec:
   ingress:
     - ports:
         - protocol: TCP
-          port: 8080
+          port: {{ include "kasm-manager.containerPort" . }}
+        {{- if .Values.console.separateListener }}
+        - protocol: TCP
+          port: {{ include "kasm-manager.consolePort" . }}
+        {{- end }}
   egress:
     - to:
         - namespaceSelector: {}
@@ -30,4 +34,19 @@ spec:
       ports:
         - protocol: TCP
           port: 443
+    {{- if .Values.networkPolicy.allowWorkspaceEgress }}
+    # The portal proxies desktop sessions, so it must reach workspace pods on
+    # their KasmVNC port. Scoped to pods this manager owns rather than opening
+    # egress to the whole cluster.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/managed-by: kasm-manager
+      ports:
+        {{- range .Values.networkPolicy.workspacePorts }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
 {{- end }}

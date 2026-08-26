@@ -205,6 +205,12 @@ function applyTemplateDefaults(
     },
     advanced: {
       ...draft.advanced,
+      // Templates carry tuning such as VNCOPTIONS and MAX_FRAME_RATE; without
+      // applying it a "low latency" template would differ from the standard one
+      // in name only.
+      env: dirtyFields.has('advanced.env')
+        ? draft.advanced.env
+        : (template.spec.defaultEnv ?? draft.advanced.env),
       healthMode: dirtyFields.has('advanced.healthMode')
         ? draft.advanced.healthMode
         : (template.spec.healthMode ?? draft.advanced.healthMode),
@@ -227,6 +233,20 @@ function applyTemplateDefaults(
       memoryRequest: dirtyFields.has('resources.memoryRequest')
         ? draft.resources.memoryRequest
         : (resources?.memoryRequest ?? draft.resources.memoryRequest),
+      // GPU tiers are the main thing that separates a light seat from a point
+      // cloud seat, so a template that does not carry them is not a tier.
+      gpuMode: dirtyFields.has('resources.gpuMode')
+        ? draft.resources.gpuMode
+        : (resources?.gpu?.mode ?? draft.resources.gpuMode),
+      gpuCores: dirtyFields.has('resources.gpuCores')
+        ? draft.resources.gpuCores
+        : (resources?.gpu?.cores ?? draft.resources.gpuCores),
+      gpuMemoryMiB: dirtyFields.has('resources.gpuMemoryMiB')
+        ? draft.resources.gpuMemoryMiB
+        : (resources?.gpu?.memoryMiB ?? draft.resources.gpuMemoryMiB),
+      gpuCount: dirtyFields.has('resources.gpuCount')
+        ? draft.resources.gpuCount
+        : (resources?.gpu?.count ?? draft.resources.gpuCount),
     },
     storage: {
       ...draft.storage,

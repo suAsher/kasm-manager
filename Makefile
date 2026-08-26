@@ -58,13 +58,22 @@ help: ## Display this help.
 
 ##@ Development
 
+# Scoped to the module's own source trees. A bare ./... makes controller-gen
+# walk the vendored Go toolchain under .tools/go and fail on its cgo fixtures.
+CODEGEN_PATHS ?= paths="./api/..." paths="./cmd/..." paths="./internal/..."
+
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
-	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook $(CODEGEN_PATHS) output:crd:artifacts:config=config/crd/bases
+	$(MAKE) sync-chart-crds
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
-	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) paths="./..."
+	"$(CONTROLLER_GEN)" object:headerFile="hack/boilerplate.go.txt",year=$(YEAR) $(CODEGEN_PATHS)
+
+.PHONY: sync-chart-crds
+sync-chart-crds: ## Copy generated CRDs into the Helm chart so both stay in sync.
+	cp config/crd/bases/*.yaml charts/kasm-manager/crds/
 
 .PHONY: fmt
 fmt: ## Run go fmt against code.

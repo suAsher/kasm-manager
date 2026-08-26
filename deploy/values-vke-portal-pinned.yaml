@@ -1,0 +1,36 @@
+# 临时验证用：把门户钉在跳板机节点 172.27.0.204 上跑。
+#
+# 为什么需要这个文件：镜像仓库的推送凭据只有你能提供，在推上去之前
+# 其他节点拉不到 v0.2.0。而 172.27.0.204 的 containerd 里已经有这个镜像
+# （nerdctl load 进去的），所以把 Pod 钉在这台节点 + IfNotPresent 就能直接跑。
+#
+# 该节点是 SchedulingDisabled，所以除了 nodeSelector 还需要容忍
+# node.kubernetes.io/unschedulable 这个 cordon 污点。
+#
+# ⚠️ 这是单副本、无 HA 的临时形态。等镜像推到仓库后，改用
+# deploy/values-vke-portal.yaml（3 副本、正常调度）重新 upgrade。
+
+replicaCount: 1
+
+# cert-manager 在这个集群里已经被卸载（cert-manager namespace 为空，只剩 CRD 和
+# 一个状态陈旧的 ClusterIssuer），Certificate 不会被签发。改用手工签发的自签证书：
+#   openssl req -x509 -newkey ec ... -addext subjectAltName=IP:118.196.147.103
+#   kubectl -n kasm-manager-system create secret tls kasm-manager-portal-tls --cert=... --key=...
+# issuerRef 留空 -> 不渲染 Certificate 资源，直接挂载现成 Secret。
+tls:
+  enabled: true
+  existingSecret: kasm-manager-portal-tls
+  issuerRef:
+    name: ""
+
+nodeSelector:
+  kubernetes.io/hostname: "172.27.0.204"
+
+tolerations:
+  - key: node.kubernetes.io/unschedulable
+    operator: Exists
+    effect: NoSchedule
+
+# 单副本时 PDB minAvailable:1 会阻塞节点排空，关掉。
+pdb:
+  enabled: false

@@ -12,6 +12,16 @@ export function WizardAccess({
       <h2>访问</h2>
       <label>
         <input
+          checked={draft.access.type === 'Portal'}
+          onChange={() =>
+            onChange({ ...draft, access: { ...draft.access, type: 'Portal' } }, 'access.type')
+          }
+          type="radio"
+        />
+        统一门户（推荐，不占用 NodePort）
+      </label>
+      <label>
+        <input
           checked={draft.access.type === 'NodePort'}
           onChange={() =>
             onChange({ ...draft, access: { ...draft.access, type: 'NodePort' } }, 'access.type')

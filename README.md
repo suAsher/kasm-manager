@@ -15,10 +15,21 @@ operator uses standard Kubernetes APIs.
 - Render and apply the Kubernetes objects required by each workspace:
   `Secret`, `PersistentVolumeClaim`, `Deployment`, `Service`, and optional
   `Ingress`.
-- Support `NodePort`, `LoadBalancer`, and `Ingress` workspace access modes.
+- Support `Portal`, `NodePort`, `LoadBalancer`, and `Ingress` workspace access
+  modes. `Portal` reverse-proxies every session through the manager so
+  workspaces stay on a `ClusterIP` instead of consuming one published node port
+  each.
+- Issue signed, workspace-scoped access links with an expiry, so an end user
+  needs no account and never sees the VNC credentials.
+- Hold a desktop for one viewer at a time using a lease that expires on its own,
+  and show live occupancy in the console.
+- Drain in-flight desktop streams during a rolling update, so a deploy does not
+  disconnect people who are working.
 - Configure CPU, memory, GPU, storage class, disk size, runtime class, node
   selectors, tolerations, affinity, environment variables, and image pull
   secrets.
+- Share one physical GPU across many sessions with mGPU (compute percentage plus
+  a memory slice), alongside the exclusive `nvidia.com/gpu` mode.
 - Generate per-workspace VNC credentials and keep them out of CRD status and
   audit summaries.
 - Preserve workspace PVCs by default when a workspace is deleted.
@@ -383,6 +394,16 @@ npm exec playwright test -- -c ../test/e2e/playwright.config.ts
 | LoadBalancer stays Pending | Check cloud LB quota, subnet/security-group settings, and service annotations. |
 | Ingress workspace is unreachable | Check DNS, IngressClass, generated Ingress, backend Service, and TLS Secret. |
 | Standard image health checks fail | Inspect `supervisorctl status`, VNC/noVNC processes, and HTTPS on port `6901`. |
+
+## Portal, Sessions, and GPU Sharing
+
+See [docs/portal-and-gpu-sharing.md](docs/portal-and-gpu-sharing.md) for the
+single entry point, signed access links, desktop exclusivity, mGPU slicing, and
+capacity arithmetic.
+
+Measured latency work — why the KasmVNC client caps the frame rate regardless of
+server settings, and what the patched image changes — is in
+[docs/latency-report.md](docs/latency-report.md).
 
 ## Related Documentation
 

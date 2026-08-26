@@ -5,7 +5,7 @@ export type WorkspaceDraft = {
     nodePort?: number
     tlsEnabled: boolean
     tlsSecretName?: string
-    type: 'Ingress' | 'LoadBalancer' | 'NodePort'
+    type: 'Ingress' | 'LoadBalancer' | 'NodePort' | 'Portal'
   }
   advanced: {
     env: Array<{ name: string; value: string }>
@@ -36,7 +36,10 @@ export type WorkspaceDraft = {
   resources: {
     cpuLimit: string
     cpuRequest: string
+    gpuCores: number
     gpuCount: number
+    gpuMemoryMiB: number
+    gpuMode: 'Exclusive' | 'None' | 'Shared'
     memoryLimit: string
     memoryRequest: string
   }
@@ -50,7 +53,7 @@ export type WorkspaceDraft = {
 
 export const defaultWorkspaceDraft: WorkspaceDraft = {
   access: {
-    type: 'NodePort',
+    type: 'Portal',
     tlsEnabled: false,
   },
   advanced: {
@@ -79,7 +82,10 @@ export const defaultWorkspaceDraft: WorkspaceDraft = {
   resources: {
     cpuLimit: '',
     cpuRequest: '',
+    gpuCores: 0,
     gpuCount: 0,
+    gpuMemoryMiB: 0,
+    gpuMode: 'None',
     memoryLimit: '',
     memoryRequest: '',
   },

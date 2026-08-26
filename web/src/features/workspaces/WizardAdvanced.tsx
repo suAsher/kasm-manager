@@ -7,7 +7,9 @@ export function WizardAdvanced({
   draft: WorkspaceDraft
   onChange: (draft: WorkspaceDraft, dirtyField?: string) => void
 }) {
-  if (draft.resources.gpuCount <= 0) {
+  // Scheduling overrides only matter once the workspace asks for a GPU, in
+  // either exclusive or shared mode.
+  if (draft.resources.gpuMode === 'None') {
     return null
   }
   return (

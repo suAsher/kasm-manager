@@ -113,10 +113,17 @@ it('builds an immutable workspace draft and previews redacted YAML', async () =>
   expect(screen.getByLabelText('镜像')).toHaveValue('kasmweb/firefox:1.16.0')
   expect(screen.getByLabelText('CPU 请求')).toHaveValue('1500m')
 
-  await userEvent.clear(screen.getByLabelText('GPU 数量'))
-  await userEvent.type(screen.getByLabelText('GPU 数量'), '1')
+  expect(screen.queryByLabelText('RuntimeClass')).not.toBeInTheDocument()
+  await userEvent.selectOptions(screen.getByLabelText('GPU 模式'), 'Shared')
+  expect(screen.getByLabelText('算力占比（1-100，留空用集群默认）')).toBeVisible()
+  expect(screen.getByLabelText('显存 MiB（留空用集群默认）')).toBeVisible()
+  expect(screen.queryByLabelText('GPU 数量')).not.toBeInTheDocument()
   expect(screen.getByLabelText('RuntimeClass')).toBeVisible()
   expect(screen.getByLabelText('节点选择器')).toBeVisible()
+
+  await userEvent.selectOptions(screen.getByLabelText('GPU 模式'), 'Exclusive')
+  await userEvent.clear(screen.getByLabelText('GPU 数量'))
+  await userEvent.type(screen.getByLabelText('GPU 数量'), '1')
 
   await userEvent.click(screen.getByLabelText('使用已有 PVC'))
   expect(screen.getByLabelText('已有 PVC')).toHaveDisplayValue('retained-home')

@@ -1,0 +1,37 @@
+{{- if .Values.console.separateListener -}}
+{{/*
+  A Service of its own for the console listener. The portal Service stays the
+  only thing that has to be publicly reachable; this one can be internal, or a
+  load balancer restricted to operator networks.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "kasm-manager.fullname" . }}-console
+  labels:
+    {{- include "kasm-manager.labels" . | nindent 4 }}
+    app.kubernetes.io/component: console
+  {{- with .Values.console.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.console.service.type }}
+  {{- if and (eq .Values.console.service.type "LoadBalancer") .Values.console.service.loadBalancerIP }}
+  loadBalancerIP: {{ .Values.console.service.loadBalancerIP | quote }}
+  {{- end }}
+  {{- if and (eq .Values.console.service.type "LoadBalancer") .Values.console.service.loadBalancerSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml .Values.console.service.loadBalancerSourceRanges | nindent 4 }}
+  {{- end }}
+  selector:
+    {{- include "kasm-manager.selectorLabels" . | nindent 4 }}
+  ports:
+    - name: console
+      port: {{ .Values.console.service.port }}
+      targetPort: console
+      protocol: TCP
+      {{- if and (eq .Values.console.service.type "NodePort") .Values.console.service.nodePort }}
+      nodePort: {{ .Values.console.service.nodePort }}
+      {{- end }}
+{{- end }}

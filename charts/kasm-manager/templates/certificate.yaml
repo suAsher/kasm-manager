@@ -1,0 +1,33 @@
+{{- if and .Values.tls.enabled .Values.tls.issuerRef.name -}}
+{{/*
+  The portal terminates TLS itself. Browsers refuse Secure cookies and restrict
+  clipboard and WebGL capabilities on insecure origins, so HTTPS is a
+  requirement rather than a nicety for the desktop sessions behind it.
+*/}}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "kasm-manager.fullname" . }}-tls
+  labels:
+    {{- include "kasm-manager.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "kasm-manager.tlsSecretName" . }}
+  issuerRef:
+    name: {{ .Values.tls.issuerRef.name }}
+    kind: {{ .Values.tls.issuerRef.kind | default "ClusterIssuer" }}
+    group: cert-manager.io
+  {{- with .Values.tls.dnsNames }}
+  dnsNames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.tls.ipAddresses }}
+  ipAddresses:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  duration: {{ .Values.tls.duration | default "8760h" }}
+  renewBefore: {{ .Values.tls.renewBefore | default "720h" }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+{{- end }}

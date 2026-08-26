@@ -1,9 +1,11 @@
 suite: kasm-manager rendered resources
 templates:
   - templates/admin-secret.yaml
+  - templates/certificate.yaml
   - templates/cluster-config.yaml
   - templates/deployment.yaml
   - templates/ingress.yaml
+  - templates/networkpolicy.yaml
   - templates/rbac.yaml
   - templates/service.yaml
 tests:
@@ -169,3 +171,89 @@ tests:
       - notMatchRegex:
           path: stringData.ADMIN_PASSWORD_HASH
           pattern: "password|changeme|admin123"
+
+  - it: serves the portal over TLS on 8443 and mounts the certificate
+    template: templates/deployment.yaml
+    set:
+      admin.existingSecret: kasm-manager-admin
+      tls.enabled: true
+      tls.issuerRef.name: kasm-selfsigned-issuer
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 8443
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: TLS_CERT_FILE
+            value: /etc/kasm-manager/tls/tls.crt
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tls
+            mountPath: /etc/kasm-manager/tls
+            readOnly: true
+
+  - it: stays on plain HTTP when TLS is disabled
+    template: templates/deployment.yaml
+    set:
+      admin.existingSecret: kasm-manager-admin
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 8080
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tls
+            mountPath: /etc/kasm-manager/tls
+            readOnly: true
+
+  - it: issues a certificate for the addresses users reach the portal on
+    template: templates/certificate.yaml
+    set:
+      tls.enabled: true
+      tls.issuerRef.name: kasm-selfsigned-issuer
+      tls.ipAddresses:
+        - 118.196.147.103
+    asserts:
+      - equal:
+          path: spec.issuerRef.name
+          value: kasm-selfsigned-issuer
+      - equal:
+          path: spec.ipAddresses[0]
+          value: 118.196.147.103
+
+  - it: lets the portal reach workspace pods
+    template: templates/networkpolicy.yaml
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            to:
+              - namespaceSelector: {}
+                podSelector:
+                  matchLabels:
+                    app.kubernetes.io/managed-by: kasm-manager
+            ports:
+              - protocol: TCP
+                port: 6901
+
+  - it: publishes the portal base URL and shared GPU profile to the cluster config
+    template: templates/cluster-config.yaml
+    set:
+      clusterConfig.portal.baseURL: https://118.196.147.103
+      clusterConfig.sharedGPU.enabled: true
+    asserts:
+      - equal:
+          path: spec.portal.baseURL
+          value: https://118.196.147.103
+      - equal:
+          path: spec.sharedGPU.coreResourceName
+          value: vke.volcengine.com/mgpu-core
+      - equal:
+          path: spec.sharedGPU.defaultMemoryMiB
+          value: 700
+      - equal:
+          path: spec.sharedGPU.nodeSelector["vke.node.gpu.schedule"]
+          value: mgpu

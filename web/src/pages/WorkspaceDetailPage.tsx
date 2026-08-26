@@ -8,6 +8,8 @@ import { ResourceTable } from '../components/ResourceTable'
 import { StatusBadge } from '../components/StatusBadge'
 import { ApiError } from '../api/client'
 import {
+  type AccessLink,
+  createAccessLink,
   deleteWorkspace,
   getWorkspace,
   getWorkspaceCredentials,
@@ -297,6 +299,52 @@ function AccessTab({
             重置密码
           </button>
         </div>
+      </div>
+      <AccessLinkCard
+        name={detail.workspace.metadata.name}
+        namespace={detail.workspace.metadata.namespace}
+      />
+    </div>
+  )
+}
+
+/**
+ * Issues the signed link an end user opens. The link carries its own
+ * authorisation, so recipients never need a console account and never see the
+ * workspace's VNC password.
+ */
+function AccessLinkCard({ name, namespace }: { name: string; namespace: string }) {
+  const [link, setLink] = useState<AccessLink | null>(null)
+  const [error, setError] = useState('')
+  const mutation = useMutation({
+    mutationFn: () => createAccessLink(namespace, name),
+    onError: (caught) => setError(errorMessage(caught)),
+    onSuccess: (issued) => {
+      setError('')
+      setLink(issued)
+    },
+  })
+
+  return (
+    <div className="credential-card">
+      <h2>访问链接</h2>
+      <p className="muted">发给使用者的一次性登录链接，过期后重新生成即可。</p>
+      {link ? (
+        <>
+          <div className="credential-line">
+            <span className="copyable-value" title={link.url}>
+              {link.url}
+            </span>
+            <CopyButton label="复制访问链接" value={link.url} />
+          </div>
+          <p className="muted">有效期至 {new Date(link.expiresAt).toLocaleString()}</p>
+        </>
+      ) : null}
+      {error ? <p role="alert">{error}</p> : null}
+      <div className="inline-actions">
+        <button disabled={mutation.isPending} onClick={() => mutation.mutate()} type="button">
+          生成访问链接
+        </button>
       </div>
     </div>
   )
