@@ -43,6 +43,19 @@ type HealthMode string
 const (
 	HealthModeStandard   HealthMode = "Standard"
 	HealthModeCompatible HealthMode = "Compatible"
+	// HealthModeHTTP asks the desktop for an HTTP response rather than just a
+	// TCP connection.
+	//
+	// It exists because KasmVNC can deadlock inside its own socket plumbing: the
+	// X server main loop parks, stops accepting, and every new viewer hangs
+	// forever on a connection that was established but will never be answered.
+	// A TCP probe passes throughout — the kernel completes the handshake without
+	// the process — so the pod stays Ready and nothing restarts it. Only asking
+	// for an actual response tells the two states apart.
+	//
+	// Requires curl in the image, which is why it is opt-in rather than the
+	// default.
+	HealthModeHTTP HealthMode = "HTTP"
 )
 
 type WorkspacePhase string

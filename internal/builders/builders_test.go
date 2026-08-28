@@ -112,6 +112,47 @@ func TestBuildDeploymentUsesHealthModeSpecificProbes(t *testing.T) {
 	}
 }
 
+func TestHTTPHealthModeAsksForAnAnswerNotJustAConnection(t *testing.T) {
+	// Arrange: a deadlocked KasmVNC still completes the TCP handshake — the
+	// kernel does that without the process — so a TCP probe passes while every
+	// viewer hangs forever. Only a real request tells the two apart.
+	workspace := fixtureWorkspace()
+	workspace.Spec.HealthMode = kasmv1alpha1.HealthModeHTTP
+
+	// Act
+	container := BuildDeployment(workspace, "credentials", "data").Spec.Template.Spec.Containers[0]
+
+	// Assert
+	for name, probe := range map[string]*corev1.Probe{
+		"startup":   container.StartupProbe,
+		"readiness": container.ReadinessProbe,
+		"liveness":  container.LivenessProbe,
+	} {
+		if probe.Exec == nil {
+			t.Fatalf("%s probe = %#v, want an exec probe", name, probe)
+		}
+		if probe.TCPSocket != nil {
+			t.Fatalf("%s probe still accepts a bare connection as health", name)
+		}
+		command := strings.Join(probe.Exec.Command, " ")
+		if !strings.Contains(command, "curl") || !strings.Contains(command, "https://127.0.0.1:") {
+			t.Fatalf("%s probe command = %q", name, command)
+		}
+	}
+
+	// Restarting discards whatever the person had open, so liveness must be
+	// slower to act than readiness: minutes of silence, not seconds.
+	readinessBudget := container.ReadinessProbe.PeriodSeconds * container.ReadinessProbe.FailureThreshold
+	livenessBudget := container.LivenessProbe.PeriodSeconds * container.LivenessProbe.FailureThreshold
+	if livenessBudget <= readinessBudget {
+		t.Fatalf(
+			"liveness gives up after %ds and readiness after %ds; a busy desktop would be killed before it is merely marked unready",
+			livenessBudget,
+			readinessBudget,
+		)
+	}
+}
+
 func TestBuildDeploymentUsesZeroReplicasWhenStopped(t *testing.T) {
 	workspace := fixtureWorkspace()
 	workspace.Spec.DesiredState = kasmv1alpha1.DesiredStateStopped

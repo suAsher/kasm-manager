@@ -96,6 +96,17 @@ func newProxyHandler(
 	return handler
 }
 
+// desktopResponseHeaderTimeout bounds how long the proxy waits for a workspace
+// to begin answering.
+//
+// Without it, a desktop whose VNC server has deadlocked holds the viewer
+// forever: the kernel completes the TCP handshake without the process, so the
+// connection looks established while no response is ever written, and the
+// browser sits on "connecting" with the seat still taken. Generous enough that a
+// loaded desktop is not mistaken for a dead one — the failure it catches lasts
+// hours, not seconds. Shortened by tests.
+var desktopResponseHeaderTimeout = 30 * time.Second
+
 // workspaceTransport talks to KasmVNC over HTTPS. Every workspace serves a
 // self-signed certificate generated inside its own container, so there is no
 // chain to verify; the connection never leaves the cluster network and the
@@ -106,12 +117,13 @@ func workspaceTransport() *http.Transport {
 			Timeout:   10 * time.Second,
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
-		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // per-pod self-signed certificate
-		TLSHandshakeTimeout: 10 * time.Second,
-		MaxIdleConns:        512,
-		MaxIdleConnsPerHost: 8,
-		IdleConnTimeout:     90 * time.Second,
-		ForceAttemptHTTP2:   false,
+		TLSClientConfig:       &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // per-pod self-signed certificate
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: desktopResponseHeaderTimeout,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       90 * time.Second,
+		ForceAttemptHTTP2:     false,
 	}
 }
 

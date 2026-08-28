@@ -1,6 +1,8 @@
 package builders
 
 import (
+	"fmt"
+	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -248,12 +250,55 @@ func buildVolumes(
 func buildProbes(
 	workspace *kasmv1alpha1.KasmWorkspace,
 ) (*corev1.Probe, *corev1.Probe, *corev1.Probe) {
-	if workspace.Spec.HealthMode == kasmv1alpha1.HealthModeStandard {
+	port := workspace.Spec.Access.Port
+	switch workspace.Spec.HealthMode {
+	case kasmv1alpha1.HealthModeStandard:
 		return standardProbe(30), standardProbe(3), standardProbe(3)
+	case kasmv1alpha1.HealthModeHTTP:
+		// Readiness stays cheap and fast to react: a desktop that stops
+		// answering leaves the Service endpoints, so the portal reports it as
+		// unreachable instead of leaving somebody watching a spinner.
+		//
+		// Liveness is deliberately slow. Restarting throws away whatever the
+		// person had open, so it must mean "this desktop has not answered a
+		// single request in a minute and a half", not "this desktop was busy".
+		return httpProbe(port, 30, 3),
+			httpProbe(port, 3, 3),
+			httpProbe(port, 6, 15)
+	default:
+		return compatibleProbe(port, 30),
+			compatibleProbe(port, 3),
+			compatibleProbe(port, 3)
 	}
-	return compatibleProbe(workspace.Spec.Access.Port, 30),
-		compatibleProbe(workspace.Spec.Access.Port, 3),
-		compatibleProbe(workspace.Spec.Access.Port, 3)
+}
+
+// httpProbe asks KasmVNC for an HTTP response over its own TLS listener.
+//
+// An exec probe rather than httpGet because KasmVNC answers 401 to an
+// unauthenticated request, and kubelet counts anything outside 2xx-3xx as a
+// failure — it would restart every healthy desktop. curl exits zero on a 401,
+// and non-zero when nothing answers at all, which is exactly the distinction
+// being drawn. The certificate is the pod's own self-signed one, hence -k.
+func httpProbe(port int32, failureThreshold int32, periodSeconds int32) *corev1.Probe {
+	const probeTimeoutSeconds = 5
+	return &corev1.Probe{
+		ProbeHandler: corev1.ProbeHandler{
+			Exec: &corev1.ExecAction{
+				Command: []string{
+					"curl",
+					"-ksS",
+					"--max-time",
+					strconv.Itoa(probeTimeoutSeconds),
+					"-o",
+					"/dev/null",
+					fmt.Sprintf("https://127.0.0.1:%d/", port),
+				},
+			},
+		},
+		PeriodSeconds:    periodSeconds,
+		TimeoutSeconds:   probeTimeoutSeconds + 1,
+		FailureThreshold: failureThreshold,
+	}
 }
 
 func standardProbe(failureThreshold int32) *corev1.Probe {

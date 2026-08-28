@@ -108,7 +108,7 @@ func validateState(spec KasmWorkspaceSpec) []error {
 		errs = append(errs, fmt.Errorf("unsupported desired state %q", spec.DesiredState))
 	}
 	switch spec.HealthMode {
-	case HealthModeStandard, HealthModeCompatible:
+	case HealthModeStandard, HealthModeCompatible, HealthModeHTTP:
 	default:
 		errs = append(errs, fmt.Errorf("unsupported health mode %q", spec.HealthMode))
 	}
