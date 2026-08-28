@@ -2,7 +2,6 @@ package builders
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -272,31 +271,37 @@ func buildProbes(
 	}
 }
 
-// httpProbe asks KasmVNC for an HTTP response over its own TLS listener.
+const httpProbeTimeoutSeconds = 5
+
+// httpProbeCommand asks the desktop for an HTTP response and judges only whether
+// one arrived.
 //
 // An exec probe rather than httpGet because KasmVNC answers 401 to an
 // unauthenticated request, and kubelet counts anything outside 2xx-3xx as a
-// failure — it would restart every healthy desktop. curl exits zero on a 401,
-// and non-zero when nothing answers at all, which is exactly the distinction
-// being drawn. The certificate is the pod's own self-signed one, hence -k.
+// failure — it would restart every healthy desktop.
+//
+// It cannot lean on curl's exit status either. KasmVNC closes the connection
+// abruptly after that 401, so curl reports an unexpected EOF and exits 56 even
+// though the desktop answered perfectly well; a probe built on the exit status
+// would have restart-looped all hundred desktops. What distinguishes a live
+// desktop from a deadlocked one is whether a status line came back at all, which
+// is exactly what %{http_code} reports: any status means alive, and the literal
+// 000 means nothing was received.
+func httpProbeCommand(port int32) []string {
+	return []string{"sh", "-c", fmt.Sprintf(
+		`code=$(curl -ks -o /dev/null -m %d -w '%%{http_code}' https://127.0.0.1:%d/); [ "$code" != "000" ]`,
+		httpProbeTimeoutSeconds,
+		port,
+	)}
+}
+
 func httpProbe(port int32, failureThreshold int32, periodSeconds int32) *corev1.Probe {
-	const probeTimeoutSeconds = 5
 	return &corev1.Probe{
 		ProbeHandler: corev1.ProbeHandler{
-			Exec: &corev1.ExecAction{
-				Command: []string{
-					"curl",
-					"-ksS",
-					"--max-time",
-					strconv.Itoa(probeTimeoutSeconds),
-					"-o",
-					"/dev/null",
-					fmt.Sprintf("https://127.0.0.1:%d/", port),
-				},
-			},
+			Exec: &corev1.ExecAction{Command: httpProbeCommand(port)},
 		},
 		PeriodSeconds:    periodSeconds,
-		TimeoutSeconds:   probeTimeoutSeconds + 1,
+		TimeoutSeconds:   httpProbeTimeoutSeconds + 1,
 		FailureThreshold: failureThreshold,
 	}
 }
