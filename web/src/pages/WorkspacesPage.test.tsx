@@ -276,11 +276,11 @@ it('shows which desktops are occupied and which are free', async () => {
   const occupied = await screen.findByRole('row', { name: /lowlat-01/ })
   expect(within(occupied).getByText('使用中')).toBeInTheDocument()
 
-  // A desktop nobody has ever connected to reads as unused rather than merely
-  // free: the label carries how long it has been that way, because that is what
-  // decides whether it is worth stopping.
+  // A desktop with no recorded session reads as unrecorded, not as long-idle:
+  // the mark is only written when a session ends, so its absence says nothing
+  // about whether somebody was working there an hour ago.
   const free = screen.getByRole('row', { name: /lowlat-02/ })
-  expect(within(free).getByText('未使用过')).toBeInTheDocument()
+  expect(within(free).getByText('未记录')).toBeInTheDocument()
 })
 
 it('distinguishes a valid access link from an expired one and from none at all', async () => {
@@ -521,16 +521,16 @@ it('says how long each free desktop has been sitting there, and narrows to the s
   renderApp('/workspaces')
   expect(await screen.findByRole('link', { name: /long-idle/ })).toBeVisible()
 
-  // Assert: the duration is on the row, and never-opened reads as its own thing
-  // rather than as an enormous idle time.
+  // Assert: the duration is on the row, and a desktop with no mark yet is shown
+  // as unrecorded rather than being counted as idle on no evidence.
   expect(screen.getByText('闲置 1 天')).toBeVisible()
   expect(screen.getByText('闲置 1 小时')).toBeVisible()
-  expect(screen.getByText('未使用过')).toBeVisible()
-  expect(screen.getByText(/闲置 ≥4 小时 2/)).toBeVisible()
+  expect(screen.getByText('未记录')).toBeVisible()
+  expect(screen.getByText(/闲置 ≥4 小时 1/)).toBeVisible()
 
   await userEvent.selectOptions(screen.getByLabelText('使用状态'), 'stale')
 
   expect(screen.getByRole('link', { name: /long-idle/ })).toBeVisible()
-  expect(screen.getByRole('link', { name: /never-opened/ })).toBeVisible()
+  expect(screen.queryByRole('link', { name: /never-opened/ })).not.toBeInTheDocument()
   expect(screen.queryByRole('link', { name: /just-left/ })).not.toBeInTheDocument()
 })

@@ -69,15 +69,18 @@ type UsageFilter = 'all' | 'idle' | 'inuse' | 'stale'
  */
 const IDLE_THRESHOLD_HOURS = 4
 
-/** Hours a desktop has sat unused, or null while somebody is on it. */
+/**
+ * Hours a desktop has sat unused. Null means the question cannot be answered:
+ * either somebody is on it, or nothing has been recorded for it yet.
+ *
+ * A missing mark reads as unknown rather than as "forever idle". The mark is
+ * only written when a session ends, so every desktop starts without one — and
+ * treating that as "nobody has ever used this" would invite stopping a desktop
+ * somebody was working on an hour ago.
+ */
 function idleHours(workspace: WorkspaceSummary): number | null {
-  if (workspace.session?.active) {
+  if (workspace.session?.active || !workspace.lastSessionAt) {
     return null
-  }
-  if (!workspace.lastSessionAt) {
-    // Never opened. Reported as indefinitely idle rather than as unknown: it has
-    // been sitting there unused since it was created, which is the point.
-    return Number.POSITIVE_INFINITY
   }
   const since = Date.parse(workspace.lastSessionAt)
   if (Number.isNaN(since)) {
@@ -94,10 +97,7 @@ function isStale(workspace: WorkspaceSummary): boolean {
 function describeIdle(workspace: WorkspaceSummary): string {
   const hours = idleHours(workspace)
   if (hours === null) {
-    return ''
-  }
-  if (!Number.isFinite(hours)) {
-    return '未使用过'
+    return workspace.session?.active ? '' : '未记录'
   }
   if (hours < 1) {
     return '刚空闲'
