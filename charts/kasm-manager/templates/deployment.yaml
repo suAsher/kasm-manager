@@ -85,6 +85,10 @@ spec:
                   fieldPath: metadata.namespace
             - name: DRAIN_TIMEOUT
               value: {{ .Values.rollout.drainTimeout | quote }}
+            {{- if .Values.idleStop.after }}
+            - name: IDLE_STOP_AFTER
+              value: {{ .Values.idleStop.after | quote }}
+            {{- end }}
             - name: XDG_CACHE_HOME
               value: {{ .Values.runtimeCachePath | quote }}
             - name: PERMISSION_INIT_IMAGE

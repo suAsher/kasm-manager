@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -182,6 +183,7 @@ func (handler *proxyHandler) serve(writer http.ResponseWriter, request *http.Req
 
 	route, err := handler.routes.resolve(request.Context(), namespace, name)
 	if err != nil {
+		handler.wakeWorkspace(request, namespace, name, err)
 		writeRouteError(writer, request, err)
 		return
 	}
@@ -225,6 +227,50 @@ func (handler *proxyHandler) serve(writer http.ResponseWriter, request *http.Req
 		prefix: prefix,
 	})
 	handler.proxy.ServeHTTP(writer, request.WithContext(routed))
+}
+
+// wakeWorkspace starts a desktop that was stopped to reclaim its memory.
+//
+// Idle desktops are stopped because a hundred of them fill three nodes whether
+// or not anybody is connected. That only works if coming back is free: the
+// person opens the same link as always and the desktop starts underneath them.
+// Without this the link leads to a page that says "starting" and then waits
+// forever on a desktop nothing is starting.
+//
+// The signed link is the authority. It names one namespace and one workspace, so
+// there is nothing here to aim at anything else, and a caller without a valid
+// grant was already turned away before this point.
+func (handler *proxyHandler) wakeWorkspace(
+	request *http.Request,
+	namespace string,
+	name string,
+	resolveErr error,
+) {
+	// Only a stopped workspace. Every other failure — missing, forbidden,
+	// unreachable — is something starting a desktop cannot fix.
+	if !errors.Is(resolveErr, platform.ErrInvalid) {
+		return
+	}
+	workspaces := handler.auth.config.Workspaces
+	if workspaces == nil {
+		return
+	}
+	// Detached from the request: the person will very likely have given up on
+	// this particular retry before the workspace is running, and the start must
+	// happen anyway. The retrying page is what carries them across.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), desktopClaimTimeout)
+	defer cancel()
+	if _, err := workspaces.Action(ctx, namespace, name, platform.ActionRequest{
+		Action: "start",
+	}); err != nil {
+		slog.Warn(
+			"could not start a stopped desktop for a valid link",
+			"workspace", namespace+"/"+name,
+			"error", err,
+		)
+		return
+	}
+	slog.Info("starting a stopped desktop for a valid link", "workspace", namespace+"/"+name)
 }
 
 // occupiedByOther renders the busy page when somebody else holds the desktop,

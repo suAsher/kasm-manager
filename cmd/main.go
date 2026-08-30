@@ -64,6 +64,22 @@ func init() {
 }
 
 // nolint:gocyclo
+// idleStopAfter reads how long a desktop may go unused before it is stopped.
+// Absent or unparseable means the sweep stays off: stopping somebody's desktop
+// is not something to do on a misread configuration value.
+func idleStopAfter() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("IDLE_STOP_AFTER"))
+	if raw == "" {
+		return 0
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		setupLog.Info("Ignoring invalid IDLE_STOP_AFTER", "value", raw)
+		return 0
+	}
+	return parsed
+}
+
 func main() {
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
@@ -273,6 +289,22 @@ func main() {
 	serverConfig.Drain = drainTracker
 	if sessionRegistry != nil {
 		serverConfig.DesktopSessions = sessionRegistry
+	}
+
+	// Stopping unused desktops is what keeps memory tracking what is actually
+	// being used rather than what has been provisioned. Off unless configured,
+	// and useless without the session registry: with no way to see who is
+	// connected, the sweep cannot tell an unused desktop from a busy one.
+	if idleAfter := idleStopAfter(); idleAfter > 0 && sessionRegistry != nil {
+		stopper := &controller.IdleStopper{
+			Workspaces: workspaceManager,
+			Sessions:   sessionRegistry,
+			After:      idleAfter,
+		}
+		if err := mgr.Add(stopper); err != nil {
+			setupLog.Error(err, "Failed to register the idle desktop sweep")
+			os.Exit(1)
+		}
 	}
 
 	// With a console listener configured, the public address serves desktop

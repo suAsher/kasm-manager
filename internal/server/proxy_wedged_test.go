@@ -1,11 +1,15 @@
 package server
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"wellspiking.ai/platform/kasm-manager/internal/platform"
 )
 
 // wedgedUpstream is a workspace that accepts connections and never answers.
@@ -142,4 +146,99 @@ func TestTheIdleMarkIsWrittenWhenTheLastViewerLeaves(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the desktop was never stamped with when it was last used")
+}
+
+// stoppedRouteResolver is a workspace that has been stopped to reclaim memory.
+type stoppedRouteResolver struct {
+	started bool
+}
+
+func (resolver *stoppedRouteResolver) ResolveRoute(
+	_ context.Context,
+	_ string,
+	_ string,
+) (platform.WorkspaceRoute, error) {
+	if resolver.started {
+		return platform.WorkspaceRoute{}, fmt.Errorf("%w: still starting", platform.ErrInvalid)
+	}
+	return platform.WorkspaceRoute{}, fmt.Errorf("%w: workspace is stopped", platform.ErrInvalid)
+}
+
+func TestAValidLinkStartsADesktopThatWasStoppedToSaveMemory(t *testing.T) {
+	// Arrange: idle desktops are stopped because a hundred of them fill three
+	// nodes. That is only tolerable if coming back costs the person nothing but
+	// the wait — they open the same link and it starts underneath them.
+	service := &fakeWorkspaceService{}
+	grants := newGrantManager()
+	router := testAuthRouter(t, func(config *Config) {
+		config.Grants = grants
+		config.Routes = &stoppedRouteResolver{}
+		config.Workspaces = service
+		config.InsecureCookies = true
+	})
+	portal := httptest.NewServer(router)
+	t.Cleanup(portal.Close)
+	token, _, err := grants.New("test", "desk-1", "tester", 0)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+
+	request, _ := http.NewRequest(http.MethodGet, portal.URL+"/desktop/test/desk-1/?path=x", nil)
+	request.AddCookie(&http.Cookie{Name: grantCookieName, Value: token})
+	request.Header.Set("Accept", "text/html")
+
+	// Act
+	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	defer response.Body.Close()
+	body := make([]byte, 4096)
+	read, _ := response.Body.Read(body)
+
+	// Assert
+	if service.action.Action != "start" {
+		t.Fatalf("action = %q, want the desktop to have been started", service.action.Action)
+	}
+	if service.actionNamespace != "test" || service.actionName != "desk-1" {
+		t.Fatalf(
+			"started %s/%s, want the workspace the link names",
+			service.actionNamespace,
+			service.actionName,
+		)
+	}
+	// The page the person is left on has to be the one that retries, or they sit
+	// looking at an error while the desktop comes up behind it.
+	if !strings.Contains(string(body[:read]), "正在启动") {
+		t.Fatalf("body = %s, want the retrying page", body[:read])
+	}
+}
+
+func TestAnExpiredLinkCannotStartADesktop(t *testing.T) {
+	// Arrange: starting a desktop costs 2.4 GiB of a cluster that is already
+	// full, so it must stay behind the same door as viewing one.
+	service := &fakeWorkspaceService{}
+	router := testAuthRouter(t, func(config *Config) {
+		config.Grants = newGrantManager()
+		config.Routes = &stoppedRouteResolver{}
+		config.Workspaces = service
+		config.InsecureCookies = true
+	})
+	portal := httptest.NewServer(router)
+	t.Cleanup(portal.Close)
+
+	request, _ := http.NewRequest(http.MethodGet, portal.URL+"/desktop/test/desk-1/?path=x", nil)
+	request.Header.Set("Accept", "text/html")
+
+	// Act
+	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatalf("Do() error = %v", err)
+	}
+	defer response.Body.Close()
+
+	// Assert
+	if service.action.Action != "" {
+		t.Fatalf("action = %q, want nothing started without a valid link", service.action.Action)
+	}
 }

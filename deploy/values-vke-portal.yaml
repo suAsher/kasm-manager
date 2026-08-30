@@ -287,3 +287,8 @@ imageTemplates:
         mode: None
     defaultStorageSize: 20Gi
     capabilities: [chromium, desktop]
+
+# 三台 22c/88G 的节点装不下 100 台常驻桌面：一台桌面无论有没有人连都吃 2.4 GiB。
+# 闲置四小时后停掉，用户打开链接时门户会自动把它启回来。
+idleStop:
+  after: "4h"

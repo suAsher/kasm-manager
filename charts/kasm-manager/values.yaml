@@ -86,6 +86,16 @@ tolerations: []
 affinity: {}
 
 # How a rolling update treats sessions that are already running.
+# Stopping desktops nobody is using is what keeps memory tracking actual use
+# rather than the number of seats provisioned: a running desktop costs the same
+# whether or not anybody is connected to it. Safe only because the portal starts
+# a stopped desktop again as soon as somebody opens their link.
+#
+# Empty disables it. Values under 30m are ignored: stopping discards whatever was
+# open on the desktop, which no amount of fast restarting gives back.
+idleStop:
+  after: ""
+
 rollout:
   # Surge to a full extra set so replacements are ready before anything stops.
   maxSurge: 100%
