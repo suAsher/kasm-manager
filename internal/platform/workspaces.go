@@ -517,6 +517,7 @@ func matchesWorkspaceFilter(
 func summaryFor(workspace *kasmv1alpha1.KasmWorkspace) WorkspaceSummary {
 	return WorkspaceSummary{
 		AccessLinkExpiresAt: accessLinkExpiry(workspace),
+		LastSessionAt:       annotationTime(workspace, kasmv1alpha1.LastSessionAtAnnotation),
 		Namespace:           workspace.Namespace,
 		Name:                workspace.Name,
 		DisplayName:         workspace.Spec.DisplayName,
@@ -606,7 +607,14 @@ func mapClientError(err error) error {
 // prompts an operator to issue one rather than to trust a link that may not
 // exist.
 func accessLinkExpiry(workspace *kasmv1alpha1.KasmWorkspace) time.Time {
-	raw := workspace.Annotations[kasmv1alpha1.AccessLinkExpiresAtAnnotation]
+	return annotationTime(workspace, kasmv1alpha1.AccessLinkExpiresAtAnnotation)
+}
+
+// annotationTime reads a timestamp an operator's tooling wrote onto a workspace.
+// Absent or unparseable reads as zero, which every caller treats as "unknown"
+// rather than as a value.
+func annotationTime(workspace *kasmv1alpha1.KasmWorkspace, annotation string) time.Time {
+	raw := workspace.Annotations[annotation]
 	if raw == "" {
 		return time.Time{}
 	}

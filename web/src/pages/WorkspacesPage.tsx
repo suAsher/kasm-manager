@@ -55,8 +55,58 @@ const OPERATOR_LINK_DAY_CHOICES = [1, 7, 30, 90]
  */
 const WORKSPACE_TRANSITION_POLL_MS = 2_000
 
-/** Narrows the list to desktops somebody is on, or to the free ones. */
-type UsageFilter = 'all' | 'idle' | 'inuse'
+/** Narrows the list to desktops somebody is on, to the free ones, or to the
+ * ones idle long enough to be worth stopping. */
+type UsageFilter = 'all' | 'idle' | 'inuse' | 'stale'
+
+/**
+ * Hours of disuse after which a desktop is worth reclaiming.
+ *
+ * A running desktop costs about 2.4 GiB whether or not anybody is connected to
+ * it, and a hundred of them fill three nodes. This is the line the console draws
+ * for "nobody has touched this in a while" — it stops nothing by itself; the
+ * decision stays with whoever is reading the list.
+ */
+const IDLE_THRESHOLD_HOURS = 4
+
+/** Hours a desktop has sat unused, or null while somebody is on it. */
+function idleHours(workspace: WorkspaceSummary): number | null {
+  if (workspace.session?.active) {
+    return null
+  }
+  if (!workspace.lastSessionAt) {
+    // Never opened. Reported as indefinitely idle rather than as unknown: it has
+    // been sitting there unused since it was created, which is the point.
+    return Number.POSITIVE_INFINITY
+  }
+  const since = Date.parse(workspace.lastSessionAt)
+  if (Number.isNaN(since)) {
+    return null
+  }
+  return Math.max(0, (Date.now() - since) / 3_600_000)
+}
+
+function isStale(workspace: WorkspaceSummary): boolean {
+  const hours = idleHours(workspace)
+  return hours !== null && hours >= IDLE_THRESHOLD_HOURS
+}
+
+function describeIdle(workspace: WorkspaceSummary): string {
+  const hours = idleHours(workspace)
+  if (hours === null) {
+    return ''
+  }
+  if (!Number.isFinite(hours)) {
+    return '未使用过'
+  }
+  if (hours < 1) {
+    return '刚空闲'
+  }
+  if (hours < 24) {
+    return `闲置 ${Math.floor(hours)} 小时`
+  }
+  return `闲置 ${Math.floor(hours / 24)} 天`
+}
 
 /** Phases that settle on their own and need no accelerated polling. */
 const SETTLED_PHASES: ReadonlySet<string> = new Set(['Failed', 'Running', 'Stopped'])
@@ -100,9 +150,13 @@ export function WorkspacesPage() {
   // Occupancy is not part of the API's filter set — it comes from the session
   // leases the listing is annotated with — so it is narrowed here rather than
   // being pushed into the query.
+  const staleCount = allWorkspaces.filter(isStale).length
   const workspaces = allWorkspaces.filter((workspace) => {
     if (usageFilter === 'all') {
       return true
+    }
+    if (usageFilter === 'stale') {
+      return isStale(workspace)
     }
     const inUse = Boolean(workspace.session?.active)
     return usageFilter === 'inuse' ? inUse : !inUse
@@ -350,6 +404,7 @@ export function WorkspacesPage() {
             <option value="all">全部</option>
             <option value="inuse">仅使用中</option>
             <option value="idle">仅空闲</option>
+            <option value="stale">{`仅闲置 ≥${IDLE_THRESHOLD_HOURS} 小时`}</option>
           </select>
         </label>
         <label className="checkbox-label">
@@ -361,7 +416,9 @@ export function WorkspacesPage() {
           仅 GPU
         </label>
         <span className="muted">
-          {`共 ${allWorkspaces.length} 台 · 使用中 ${inUseCount} · 空闲 ${allWorkspaces.length - inUseCount}`}
+          {`共 ${allWorkspaces.length} 台 · 使用中 ${inUseCount} · 空闲 ${
+            allWorkspaces.length - inUseCount
+          } · 闲置 ≥${IDLE_THRESHOLD_HOURS} 小时 ${staleCount}`}
         </span>
       </div>
       {bulkMessage ? (
@@ -481,7 +538,7 @@ export function WorkspacesPage() {
                   />
                 </td>
                 <td>
-                  <SessionBadge session={workspace.session} />
+                  <SessionBadge workspace={workspace} />
                 </td>
                 <td>
                   <AccessLinkStatus expiresAt={workspace.accessLinkExpiresAt} />
@@ -558,9 +615,20 @@ function workspaceKey(workspace: WorkspaceSummary) {
  * through, so it reflects live connections rather than whether the pod happens
  * to be running.
  */
-function SessionBadge({ session }: { session: WorkspaceSummary['session'] }) {
+function SessionBadge({ workspace }: { workspace: WorkspaceSummary }) {
+  const session = workspace.session
   if (!session?.active) {
-    return <span className="session-badge session-badge--idle">空闲</span>
+    // The duration matters more than the state: "idle" describes 96 of these
+    // desktops, and which of them to stop turns entirely on how long.
+    return (
+      <span
+        className={
+          isStale(workspace) ? 'session-badge session-badge--stale' : 'session-badge session-badge--idle'
+        }
+      >
+        {describeIdle(workspace) || '空闲'}
+      </span>
+    )
   }
   return (
     <span className="session-badge session-badge--active" title={describeSessionStart(session)}>

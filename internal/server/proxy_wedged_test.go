@@ -100,3 +100,46 @@ func TestAWedgedDesktopDoesNotKeepItsSeatTaken(t *testing.T) {
 	}
 	t.Fatal("the seat stayed taken by a stream that never carried anything")
 }
+
+func TestTheIdleMarkIsWrittenWhenTheLastViewerLeaves(t *testing.T) {
+	// Arrange: the session lease is deleted on disconnect, so unless the moment
+	// is written down here, nothing can later answer which idle desktops are safe
+	// to stop — and a running desktop costs its 2.4 GiB either way.
+	hold := make(chan struct{})
+	service := &fakeWorkspaceService{}
+	registry := newStubSessionRegistry()
+	grants := newGrantManager()
+	router := testAuthRouter(t, func(config *Config) {
+		config.Grants = grants
+		config.Routes = fakeRouteResolver{route: upstreamHoldingWebSocket(t, hold)}
+		config.DesktopSessions = registry
+		config.Workspaces = service
+		config.InsecureCookies = true
+	})
+	portal := httptest.NewServer(router)
+	t.Cleanup(portal.Close)
+	token, _, err := grants.New("test", "desk-1", "tester", 0)
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	stream, status := openDesktopStream(t, portal, token, "browser-a")
+	if !strings.Contains(status, "101") {
+		t.Fatalf("status = %q, want the stream to open", firstLine(status))
+	}
+
+	// Act: the viewer goes away
+	close(hold)
+	_ = stream.Close()
+
+	// Assert
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		for _, recorded := range service.recordedSessionEnds() {
+			if recorded == "test/desk-1" {
+				return
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the desktop was never stamped with when it was last used")
+}

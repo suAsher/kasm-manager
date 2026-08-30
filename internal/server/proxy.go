@@ -38,6 +38,15 @@ type DesktopSessionReleaser interface {
 	ReleaseAny(ctx context.Context, namespace, name string) error
 }
 
+// DesktopSessionRecorder remembers when a desktop was last used.
+//
+// Separate from the registry because the lease is gone the instant a viewer
+// disconnects, which is precisely when this needs writing: without a durable
+// mark, nothing can answer which of a hundred idle desktops is safe to stop.
+type DesktopSessionRecorder interface {
+	RecordSessionEnd(ctx context.Context, namespace, name string, endedAt time.Time) error
+}
+
 // DesktopSessionRegistry arbitrates who may hold a desktop.
 // Implemented by platform.SessionRegistry.
 type DesktopSessionRegistry interface {
@@ -58,6 +67,7 @@ type proxyHandler struct {
 	auth     authHandler
 	routes   *routeCache
 	sessions DesktopSessionRegistry
+	recorder DesktopSessionRecorder
 	drain    *DrainTracker
 	proxy    *httputil.ReverseProxy
 }
@@ -66,6 +76,7 @@ func newProxyHandler(
 	auth authHandler,
 	resolver WorkspaceRouteResolver,
 	sessions DesktopSessionRegistry,
+	recorder DesktopSessionRecorder,
 	drain *DrainTracker,
 	ttl time.Duration,
 ) *proxyHandler {
@@ -73,6 +84,7 @@ func newProxyHandler(
 		auth:     auth,
 		routes:   newRouteCache(resolver, ttl),
 		sessions: sessions,
+		recorder: recorder,
 		drain:    drain,
 	}
 	handler.proxy = &httputil.ReverseProxy{
@@ -307,7 +319,18 @@ func (handler *proxyHandler) holdDesktop(
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), 5*time.Second)
 		defer cancel()
 		_ = handler.sessions.Release(ctx, namespace, name, holder)
+		handler.recordSessionEnd(ctx, namespace, name)
 	}, true
+}
+
+// recordSessionEnd marks when this desktop was last used. Best effort: a viewer
+// leaving must not be delayed, and a lost write only means the console reports
+// an older idle mark than it should.
+func (handler *proxyHandler) recordSessionEnd(ctx context.Context, namespace, name string) {
+	if handler.recorder == nil {
+		return
+	}
+	_ = handler.recorder.RecordSessionEnd(ctx, namespace, name, time.Now().UTC())
 }
 
 // heartbeat keeps the lease alive while the stream is open. It renews at a

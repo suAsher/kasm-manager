@@ -194,10 +194,9 @@ func (registry *SessionRegistry) takeOver(
 	return sessionFromLease(updated), true, nil
 }
 
-// Renew extends a lease the caller still holds. It reports false when the
-// desktop has been taken over, which tells the caller its stream is stale.
-// Renew extends a lease the caller still holds, and records whether the stream
-// carried anything since the previous renewal.
+// Renew extends a lease the caller still holds and records whether the stream
+// carried anything since the previous renewal. It reports false when the desktop
+// has been taken over, which tells the caller its stream is stale.
 func (registry *SessionRegistry) Renew(
 	ctx context.Context,
 	namespace string,
@@ -409,6 +408,43 @@ func (manager *WorkspaceManager) RecordAccessLink(
 	name string,
 	expiresAt time.Time,
 ) error {
+	return manager.stampWorkspace(
+		ctx,
+		namespace,
+		name,
+		kasmv1alpha1.AccessLinkExpiresAtAnnotation,
+		expiresAt,
+	)
+}
+
+// RecordSessionEnd stamps a workspace with the moment its last viewer left, so
+// the console can say how long a desktop has been sitting idle.
+//
+// Best-effort in the same way as RecordAccessLink: a viewer disconnecting must
+// not be held up, and a lost write only costs one desktop's idle time being
+// reported from an older mark than it should be.
+func (manager *WorkspaceManager) RecordSessionEnd(
+	ctx context.Context,
+	namespace string,
+	name string,
+	endedAt time.Time,
+) error {
+	return manager.stampWorkspace(
+		ctx,
+		namespace,
+		name,
+		kasmv1alpha1.LastSessionAtAnnotation,
+		endedAt,
+	)
+}
+
+func (manager *WorkspaceManager) stampWorkspace(
+	ctx context.Context,
+	namespace string,
+	name string,
+	annotation string,
+	at time.Time,
+) error {
 	workspace := &kasmv1alpha1.KasmWorkspace{}
 	key := types.NamespacedName{Namespace: namespace, Name: name}
 	if err := manager.Client.Get(ctx, key, workspace); err != nil {
@@ -418,8 +454,7 @@ func (manager *WorkspaceManager) RecordAccessLink(
 	if updated.Annotations == nil {
 		updated.Annotations = map[string]string{}
 	}
-	updated.Annotations[kasmv1alpha1.AccessLinkExpiresAtAnnotation] =
-		expiresAt.UTC().Format(time.RFC3339)
+	updated.Annotations[annotation] = at.UTC().Format(time.RFC3339)
 	if err := manager.Client.Patch(ctx, updated, client.MergeFrom(workspace)); err != nil {
 		return mapClientError(err)
 	}

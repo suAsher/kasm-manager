@@ -13,6 +13,15 @@ const RestartedAtAnnotation = "kasm.wellspiking.ai/restartedAt"
 // the token itself, which would be a credential at rest.
 const AccessLinkExpiresAtAnnotation = "kasm.wellspiking.ai/accessLinkExpiresAt"
 
+// LastSessionAtAnnotation records when somebody last had this desktop open.
+//
+// The session lease is deleted the moment a viewer disconnects, so nothing else
+// survives to answer "when was this last used" — and that is the question that
+// decides which of a hundred idle desktops can be stopped to get their memory
+// back. Written when a session ends rather than when it starts, so the value
+// reads as "idle since".
+const LastSessionAtAnnotation = "kasm.wellspiking.ai/lastSessionAt"
+
 // ClusterConfigName is the name of the singleton cluster-scoped
 // KasmClusterConfig.
 const ClusterConfigName = "cluster"

@@ -8,7 +8,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	kasmv1alpha1 "wellspiking.ai/platform/kasm-manager/api/v1alpha1"
 )
 
 func nodeWith(name string, conditions ...corev1.NodeCondition) *corev1.Node {
@@ -129,7 +132,7 @@ func TestNodeAlertsPutsTheWorstFirst(t *testing.T) {
 	manager := nodeManager(t,
 		nodeWith("gpu-a",
 			condition(corev1.NodeReady, corev1.ConditionTrue, ""),
-			condition(corev1.NodeMemoryPressure, corev1.ConditionTrue, "memory is tight"),
+			condition(corev1.NodePIDPressure, corev1.ConditionTrue, "process table is filling"),
 		),
 		nodeWith("gpu-b",
 			condition(corev1.NodeReady, corev1.ConditionTrue, ""),
@@ -149,5 +152,63 @@ func TestNodeAlertsPutsTheWorstFirst(t *testing.T) {
 	}
 	if alerts[0].Severity != NodeAlertCritical {
 		t.Fatalf("first alert = %+v, want the critical one", alerts[0])
+	}
+}
+
+func TestMemoryPressureIsCriticalBecauseItAlsoEvicts(t *testing.T) {
+	// Arrange: filed as a warning at first. Then a node spent two days turning
+	// desktops away with "the node had condition: [MemoryPressure]" — the same
+	// practical outcome as disk pressure, so it gets the same weight.
+	manager := nodeManager(t, nodeWith(
+		"gpu-1",
+		condition(corev1.NodeReady, corev1.ConditionTrue, ""),
+		condition(corev1.NodeMemoryPressure, corev1.ConditionTrue, "kubelet has memory pressure"),
+	))
+
+	// Act
+	alerts, err := manager.NodeAlerts(context.Background())
+
+	// Assert
+	if err != nil {
+		t.Fatalf("NodeAlerts() error = %v", err)
+	}
+	if len(alerts) != 1 {
+		t.Fatalf("alerts = %+v, want one", alerts)
+	}
+	if alerts[0].Severity != NodeAlertCritical {
+		t.Fatalf("severity = %q, want critical: memory pressure evicts and rejects pods", alerts[0].Severity)
+	}
+}
+
+func TestRecordSessionEndStampsTheWorkspace(t *testing.T) {
+	// Arrange: the lease is deleted the moment a viewer disconnects, so this is
+	// the only durable answer to "when was this desktop last used" — the question
+	// that decides which idle desktops can be stopped to reclaim their memory.
+	scheme := runtime.NewScheme()
+	if err := kasmv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("add kasm scheme: %v", err)
+	}
+	workspace := &kasmv1alpha1.KasmWorkspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "lowlat-01", Namespace: "default"},
+	}
+	manager := &WorkspaceManager{
+		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build(),
+	}
+	endedAt := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
+
+	// Act
+	if err := manager.RecordSessionEnd(context.Background(), "default", "lowlat-01", endedAt); err != nil {
+		t.Fatalf("RecordSessionEnd() error = %v", err)
+	}
+
+	// Assert
+	stored := &kasmv1alpha1.KasmWorkspace{}
+	key := types.NamespacedName{Namespace: "default", Name: "lowlat-01"}
+	if err := manager.Client.Get(context.Background(), key, stored); err != nil {
+		t.Fatalf("get workspace: %v", err)
+	}
+	got := stored.Annotations[kasmv1alpha1.LastSessionAtAnnotation]
+	if got != endedAt.Format(time.RFC3339) {
+		t.Fatalf("lastSessionAt = %q, want %q", got, endedAt.Format(time.RFC3339))
 	}
 }

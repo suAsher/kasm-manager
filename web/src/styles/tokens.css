@@ -414,6 +414,11 @@ h1 {
   color: #15803d;
 }
 
+.session-badge--stale {
+  background: #fef3c7;
+  color: #b45309;
+}
+
 .session-badge--expiring {
   background: #fef3c7;
   color: #b45309;

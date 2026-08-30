@@ -93,6 +93,11 @@ type WorkspaceSummary struct {
 	// Session reports live desktop occupancy. Nil means nobody is connected.
 	Session *WorkspaceSessionView `json:"session,omitempty"`
 
+	// LastSessionAt is when the last viewer disconnected. Zero means nobody has
+	// ever opened this desktop, which is a different thing from having been idle
+	// a long time and is worth showing as such.
+	LastSessionAt time.Time `json:"lastSessionAt,omitempty"`
+
 	// AccessLinkExpiresAt is when the most recently issued link stops working.
 	// Zero means no link has been issued since the workspace was created.
 	AccessLinkExpiresAt time.Time `json:"accessLinkExpiresAt,omitempty"`

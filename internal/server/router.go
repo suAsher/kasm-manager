@@ -225,7 +225,14 @@ func registerDesktopRoutes(router chi.Router, handler authHandler) {
 	if ttl <= 0 {
 		ttl = defaultRouteCacheTTL
 	}
-	proxy := newProxyHandler(handler, config.Routes, config.DesktopSessions, config.Drain, ttl)
+	proxy := newProxyHandler(
+		handler,
+		config.Routes,
+		config.DesktopSessions,
+		config.DesktopSessionRecorder(),
+		config.Drain,
+		ttl,
+	)
 	router.Handle(
 		kasmv1alpha1.PortalDesktopPrefix+"/{namespace}/{name}",
 		http.HandlerFunc(proxy.serve),
@@ -320,6 +327,17 @@ func (config Config) DesktopSessionLister() DesktopSessionLister {
 		return nil
 	}
 	return lister
+}
+
+// DesktopSessionRecorder exposes the idle-time bookkeeping, on the same terms as
+// the other optional views: nil when the workspace service cannot record it, so
+// the proxy skips the write instead of failing a disconnect over it.
+func (config Config) DesktopSessionRecorder() DesktopSessionRecorder {
+	recorder, ok := config.Workspaces.(DesktopSessionRecorder)
+	if !ok || config.Workspaces == nil {
+		return nil
+	}
+	return recorder
 }
 
 // DesktopSessionReleaser exposes the operator's seat override, on the same

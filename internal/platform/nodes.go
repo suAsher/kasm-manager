@@ -38,12 +38,15 @@ const (
 )
 
 // nodeAlertConditions maps the conditions worth raising to how bad they are.
-// DiskPressure counts as critical rather than a warning because the kubelet does
-// not wait: it evicts running pods to reclaim space, which for this service means
-// desktops vanishing out from under the people using them.
+//
+// Disk and memory pressure are both critical because the kubelet does not wait
+// on either: it evicts running pods and refuses new ones, which for this service
+// means desktops vanishing out from under the people using them. Memory was
+// filed as a warning at first; a node that spent two days rejecting desktops
+// with "the node had condition: [MemoryPressure]" settled the question.
 var nodeAlertConditions = map[corev1.NodeConditionType]string{
 	corev1.NodeDiskPressure:       NodeAlertCritical,
-	corev1.NodeMemoryPressure:     NodeAlertWarning,
+	corev1.NodeMemoryPressure:     NodeAlertCritical,
 	corev1.NodePIDPressure:        NodeAlertWarning,
 	corev1.NodeNetworkUnavailable: NodeAlertCritical,
 }

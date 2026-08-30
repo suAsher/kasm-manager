@@ -8,6 +8,11 @@ export type WorkspaceSummary = {
   /** When the most recently issued access link expires. Absent if none issued. */
   accessLinkExpiresAt?: string
   displayName?: string
+  /**
+   * When the last viewer disconnected. Absent means the desktop has never been
+   * opened, which is different from having been idle a long time.
+   */
+  lastSessionAt?: string
   gpu?: {
     cores?: number
     count?: number

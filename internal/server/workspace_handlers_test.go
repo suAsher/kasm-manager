@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 	"time"
 
@@ -516,6 +517,27 @@ type fakeWorkspaceService struct {
 	deleteNamespace  string
 	deleteName       string
 	logOptions       platform.LogOptions
+	mutex            sync.Mutex
+	sessionEnds      []string
+}
+
+// RecordSessionEnd makes the fake usable as a DesktopSessionRecorder, which is
+// how the proxy stamps a desktop's idle mark when its last viewer leaves.
+func (service *fakeWorkspaceService) RecordSessionEnd(
+	_ context.Context,
+	namespace, name string,
+	_ time.Time,
+) error {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	service.sessionEnds = append(service.sessionEnds, namespace+"/"+name)
+	return nil
+}
+
+func (service *fakeWorkspaceService) recordedSessionEnds() []string {
+	service.mutex.Lock()
+	defer service.mutex.Unlock()
+	return append([]string(nil), service.sessionEnds...)
 }
 
 func (service *fakeWorkspaceService) List(

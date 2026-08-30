@@ -276,8 +276,11 @@ it('shows which desktops are occupied and which are free', async () => {
   const occupied = await screen.findByRole('row', { name: /lowlat-01/ })
   expect(within(occupied).getByText('使用中')).toBeInTheDocument()
 
+  // A desktop nobody has ever connected to reads as unused rather than merely
+  // free: the label carries how long it has been that way, because that is what
+  // decides whether it is worth stopping.
   const free = screen.getByRole('row', { name: /lowlat-02/ })
-  expect(within(free).getByText('空闲')).toBeInTheDocument()
+  expect(within(free).getByText('未使用过')).toBeInTheDocument()
 })
 
 it('distinguishes a valid access link from an expired one and from none at all', async () => {
@@ -473,4 +476,61 @@ it('filters the list by whether somebody is on the desktop', async () => {
   await userEvent.selectOptions(screen.getByLabelText('使用状态'), 'idle')
   expect(screen.getByRole('link', { name: /free-one/ })).toBeVisible()
   expect(screen.queryByRole('link', { name: /busy-one/ })).not.toBeInTheDocument()
+})
+
+it('says how long each free desktop has been sitting there, and narrows to the stale ones', async () => {
+  // Arrange: a running desktop costs the same whether or not anybody is on it,
+  // so "idle" is not the useful fact — "idle since when" is. Picking which of a
+  // hundred to stop is impossible without it.
+  const hoursAgo = (hours: number) =>
+    new Date(Date.now() - hours * 3_600_000).toISOString()
+  server.use(
+    http.get('/api/workspaces', () =>
+      HttpResponse.json({
+        success: true,
+        data: [
+          {
+            accessType: 'Portal',
+            image: 'img',
+            lastSessionAt: hoursAgo(30),
+            name: 'long-idle',
+            namespace: 'default',
+            phase: 'Running',
+          },
+          {
+            accessType: 'Portal',
+            image: 'img',
+            lastSessionAt: hoursAgo(1),
+            name: 'just-left',
+            namespace: 'default',
+            phase: 'Running',
+          },
+          {
+            accessType: 'Portal',
+            image: 'img',
+            name: 'never-opened',
+            namespace: 'default',
+            phase: 'Running',
+          },
+        ],
+      }),
+    ),
+  )
+
+  // Act
+  renderApp('/workspaces')
+  expect(await screen.findByRole('link', { name: /long-idle/ })).toBeVisible()
+
+  // Assert: the duration is on the row, and never-opened reads as its own thing
+  // rather than as an enormous idle time.
+  expect(screen.getByText('闲置 1 天')).toBeVisible()
+  expect(screen.getByText('闲置 1 小时')).toBeVisible()
+  expect(screen.getByText('未使用过')).toBeVisible()
+  expect(screen.getByText(/闲置 ≥4 小时 2/)).toBeVisible()
+
+  await userEvent.selectOptions(screen.getByLabelText('使用状态'), 'stale')
+
+  expect(screen.getByRole('link', { name: /long-idle/ })).toBeVisible()
+  expect(screen.getByRole('link', { name: /never-opened/ })).toBeVisible()
+  expect(screen.queryByRole('link', { name: /just-left/ })).not.toBeInTheDocument()
 })
