@@ -46,6 +46,12 @@ type Config struct {
 	Routes        WorkspaceRouteResolver
 	RouteCacheTTL time.Duration
 
+	// ManagerNamespace is where this manager itself runs. Excluded from the
+	// namespace picker: creating a desktop alongside the manager mixes user
+	// workloads into the namespace that holds its secrets and session leases,
+	// and nobody picking from a dropdown means to do that.
+	ManagerNamespace string
+
 	// DesktopSessions arbitrates desktop occupancy across replicas. Left nil
 	// the proxy serves every request, which is the right behaviour for a
 	// single-user install and for tests that do not exercise exclusivity.
@@ -162,7 +168,10 @@ func NewRouter(config Config) (http.Handler, error) {
 		})
 	}
 	if config.Operations != nil {
-		operationsHandler := operationsHandler{service: config.Operations}
+		operationsHandler := operationsHandler{
+			service:          config.Operations,
+			managerNamespace: config.ManagerNamespace,
+		}
 		router.Group(func(router chi.Router) {
 			router.Use(handler.requireSession)
 			router.Route("/api/templates", func(router chi.Router) {

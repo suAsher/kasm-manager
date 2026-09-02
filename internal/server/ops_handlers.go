@@ -12,6 +12,8 @@ import (
 
 type operationsHandler struct {
 	service platform.OperationsService
+	// managerNamespace is hidden from the picker; empty means nothing is hidden.
+	managerNamespace string
 }
 
 func (handler operationsHandler) listTemplates(
@@ -180,7 +182,28 @@ func (handler operationsHandler) namespaces(
 		writePlatformError(writer, err)
 		return
 	}
-	writeSuccess(writer, http.StatusOK, namespaces)
+	writeSuccess(writer, http.StatusOK, withoutNamespace(namespaces, handler.managerNamespace))
+}
+
+// withoutNamespace drops the manager's own namespace from the list offered for
+// new workspaces. It holds the signing key, the admin credentials and every
+// session lease; a desktop has no business there, and the only reason it ever
+// appeared in the picker is that it is a namespace like any other.
+func withoutNamespace(
+	namespaces []platform.NamespaceSummary,
+	excluded string,
+) []platform.NamespaceSummary {
+	if excluded == "" {
+		return namespaces
+	}
+	kept := make([]platform.NamespaceSummary, 0, len(namespaces))
+	for _, namespace := range namespaces {
+		if namespace.Name == excluded {
+			continue
+		}
+		kept = append(kept, namespace)
+	}
+	return kept
 }
 
 func (handler operationsHandler) capabilities(

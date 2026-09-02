@@ -89,6 +89,7 @@ func ConfigFromEnvironment(
 			time.Now,
 		),
 		Workspaces:          workspaces,
+		ManagerNamespace:    strings.TrimSpace(getenv("POD_NAMESPACE")),
 		PermissionInitImage: builders.PermissionImageOrDefault(getenv("PERMISSION_INIT_IMAGE")),
 		TLSCertFile:         certFile,
 		TLSKeyFile:          keyFile,

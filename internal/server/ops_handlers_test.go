@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -318,10 +319,17 @@ func (service *fakeOperationsService) ListAuditEvents(
 	return service.audits, nil
 }
 
-func testOperationsRouter(t *testing.T, operations platform.OperationsService) http.Handler {
+func testOperationsRouter(
+	t *testing.T,
+	operations platform.OperationsService,
+	options ...func(*Config),
+) http.Handler {
 	t.Helper()
 	config := testServerConfig(t)
 	config.Operations = operations
+	for _, option := range options {
+		option(&config)
+	}
 	router, err := NewRouter(config)
 	if err != nil {
 		t.Fatalf("NewRouter() error = %v", err)
@@ -351,5 +359,40 @@ func testServerConfig(t *testing.T) Config {
 			15*time.Minute,
 			time.Now,
 		),
+	}
+}
+
+func TestNamespacePickerHidesTheManagersOwnNamespace(t *testing.T) {
+	// Arrange: it holds the signing key, the admin credentials and every session
+	// lease. It shows up in the picker only because it is a namespace like any
+	// other, and nobody choosing from a dropdown means to put a desktop there.
+	operations := &fakeOperationsService{
+		namespaces: []platform.NamespaceSummary{
+			{Name: "default"},
+			{Name: "kasm-manager-system"},
+			{Name: "team-a"},
+		},
+	}
+	router := testOperationsRouter(t, operations, func(config *Config) {
+		config.ManagerNamespace = "kasm-manager-system"
+	})
+
+	// Act
+	request := authenticatedWorkspaceRequest(t, router, http.MethodGet, "/api/namespaces", "", false)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	body := recorder.Body.String()
+
+	// Assert
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", recorder.Code)
+	}
+	if strings.Contains(body, "kasm-manager-system") {
+		t.Fatalf("the manager's own namespace was offered for new desktops: %s", body)
+	}
+	for _, wanted := range []string{"default", "team-a"} {
+		if !strings.Contains(body, wanted) {
+			t.Fatalf("namespace %q disappeared from the picker: %s", wanted, body)
+		}
 	}
 }
