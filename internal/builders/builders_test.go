@@ -370,3 +370,95 @@ func assertControlledByWorkspace(
 		t.Fatalf("owner references = %#v", references)
 	}
 }
+
+func TestBrowserPolicyLandsBesideTheImagesOwnPolicies(t *testing.T) {
+	// Arrange: the image ships its own policy files in that directory, one of
+	// which blocks file://. Mounting the directory would hide them; only this
+	// one file may appear.
+	workspace := fixtureWorkspace()
+	workspace.Spec.BrowserPolicy = &kasmv1alpha1.BrowserPolicy{
+		BlockedURLs: []string{"*"},
+		AllowedURLs: []string{"label.example.com"},
+	}
+
+	// Act
+	deployment := BuildDeployment(workspace, "credentials", "data")
+	policy := BuildBrowserPolicy(workspace)
+	container := deployment.Spec.Template.Spec.Containers[0]
+
+	// Assert
+	if policy == nil {
+		t.Fatal("no ConfigMap was built for a workspace with a policy")
+	}
+	document := policy.Data["policy.json"]
+	for _, wanted := range []string{`"URLBlocklist":["*"]`, `"URLAllowlist":["label.example.com"]`} {
+		if !strings.Contains(document, wanted) {
+			t.Fatalf("policy = %s, want it to contain %s", document, wanted)
+		}
+	}
+
+	var mount *corev1.VolumeMount
+	for index := range container.VolumeMounts {
+		if container.VolumeMounts[index].Name == "browser-policy" {
+			mount = &container.VolumeMounts[index]
+		}
+	}
+	if mount == nil {
+		t.Fatalf("the policy is not mounted: %#v", container.VolumeMounts)
+	}
+	if mount.SubPath == "" {
+		t.Fatal("mounted without subPath, which would hide the image's own policy files")
+	}
+	if mount.MountPath != "/etc/chromium/policies/managed/kasm-manager.json" {
+		t.Fatalf("mountPath = %q", mount.MountPath)
+	}
+	if !mount.ReadOnly {
+		t.Fatal("the policy is writable from inside the desktop")
+	}
+}
+
+func TestChangingTheBrowserPolicyRollsTheDesktop(t *testing.T) {
+	// Arrange: Chromium reads policy once at start, and a subPath mount never
+	// sees a ConfigMap update — so without a template change an edited allowlist
+	// would apply to nobody already running.
+	workspace := fixtureWorkspace()
+	workspace.Spec.BrowserPolicy = &kasmv1alpha1.BrowserPolicy{AllowedURLs: []string{"a.example.com"}}
+	before := BuildDeployment(workspace, "credentials", "data").
+		Spec.Template.Annotations[BrowserPolicyChecksumAnnotation]
+
+	// Act
+	workspace.Spec.BrowserPolicy.AllowedURLs = []string{"b.example.com"}
+	after := BuildDeployment(workspace, "credentials", "data").
+		Spec.Template.Annotations[BrowserPolicyChecksumAnnotation]
+
+	// Assert
+	if before == "" || after == "" {
+		t.Fatalf("checksum annotation missing: before=%q after=%q", before, after)
+	}
+	if before == after {
+		t.Fatal("the pod template did not change, so running desktops would keep the old policy")
+	}
+}
+
+func TestNoBrowserPolicyLeavesTheDesktopUnrestricted(t *testing.T) {
+	// Arrange
+	workspace := fixtureWorkspace()
+
+	// Act
+	deployment := BuildDeployment(workspace, "credentials", "data")
+
+	// Assert
+	if policy := BuildBrowserPolicy(workspace); policy != nil {
+		t.Fatalf("built a policy for a workspace that has none: %#v", policy)
+	}
+	for _, mount := range deployment.Spec.Template.Spec.Containers[0].VolumeMounts {
+		if mount.Name == "browser-policy" {
+			t.Fatal("an unrestricted desktop still mounts a policy file")
+		}
+	}
+	for _, volume := range deployment.Spec.Template.Spec.Volumes {
+		if volume.Name == "browser-policy" {
+			t.Fatal("an unrestricted desktop still carries the policy volume")
+		}
+	}
+}

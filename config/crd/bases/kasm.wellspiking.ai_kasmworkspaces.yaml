@@ -76,6 +76,25 @@ spec:
                   sourceServiceName:
                     type: string
                 type: object
+              browserPolicy:
+                description: |-
+                  BrowserPolicy limits which sites this desktop's browser can open. Nil
+                  leaves the browser unrestricted.
+                properties:
+                  allowedURLs:
+                    description: |-
+                      AllowedURLs are permitted even when a blocklist entry would otherwise
+                      cover them, which is what makes "block everything, allow these" work.
+                    items:
+                      type: string
+                    type: array
+                  blockedURLs:
+                    description: BlockedURLs are refused. "*" blocks everything not
+                      on the allowlist.
+                    items:
+                      type: string
+                    type: array
+                type: object
               desiredState:
                 type: string
               displayName:

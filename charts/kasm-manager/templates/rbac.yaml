@@ -12,7 +12,7 @@ rules:
     resources: ["namespaces"]
     verbs: ["create", "get", "list", "watch"]
   - apiGroups: [""]
-    resources: ["persistentvolumeclaims", "secrets", "services"]
+    resources: ["configmaps", "persistentvolumeclaims", "secrets", "services"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: [""]
     resources: ["pods/log"]

@@ -112,16 +112,22 @@ func BuildDeploymentWithOptions(
 }
 
 func restartAnnotations(workspace *kasmv1alpha1.KasmWorkspace) map[string]string {
-	if workspace.Annotations == nil {
+	annotations := map[string]string{}
+	if workspace.Annotations != nil {
+		if restartedAt := workspace.Annotations[kasmv1alpha1.RestartedAtAnnotation]; restartedAt != "" {
+			annotations[kasmv1alpha1.RestartedAtAnnotation] = restartedAt
+		}
+	}
+	// Chromium reads its policy once at start, and a file mounted with subPath
+	// never sees a ConfigMap update, so an edited allowlist has to roll the pod
+	// to mean anything.
+	if checksum := BrowserPolicyChecksum(workspace); checksum != "" {
+		annotations[BrowserPolicyChecksumAnnotation] = checksum
+	}
+	if len(annotations) == 0 {
 		return nil
 	}
-	restartedAt := workspace.Annotations[kasmv1alpha1.RestartedAtAnnotation]
-	if restartedAt == "" {
-		return nil
-	}
-	return map[string]string{
-		kasmv1alpha1.RestartedAtAnnotation: restartedAt,
-	}
+	return annotations
 }
 
 func buildWorkspaceContainer(
@@ -187,6 +193,9 @@ func buildWorkspaceContainer(
 			MountPath: "/dev/shm",
 		}},
 	}
+	if _, mount := browserPolicyVolumes(workspace); mount != nil {
+		container.VolumeMounts = append(container.VolumeMounts, *mount)
+	}
 	if claimName != "" {
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 			Name:      "data",
@@ -233,6 +242,9 @@ func buildVolumes(
 			},
 		},
 	}}
+	if volume, _ := browserPolicyVolumes(workspace); volume != nil {
+		volumes = append(volumes, *volume)
+	}
 	if claimName != "" {
 		volumes = append(volumes, corev1.Volume{
 			Name: "data",

@@ -51,7 +51,7 @@ type KasmWorkspaceReconciler struct {
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmworkspaces/finalizers,verbs=update
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmimagetemplates;kasmclusterconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=kasm.wellspiking.ai,resources=kasmauditevents,verbs=get;list;watch;create
-// +kubebuilder:rbac:groups="",resources=secrets;services;persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=secrets;services;persistentvolumeclaims;configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups="",resources=pods;events;nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods/log,verbs=get
@@ -109,6 +109,9 @@ func (r *KasmWorkspaceReconciler) Reconcile(
 		return ctrl.Result{}, err
 	}
 	if err := r.ensurePVC(ctx, workspace); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.ensureBrowserPolicy(ctx, workspace); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.ensureDeployment(ctx, workspace); err != nil {

@@ -150,6 +150,21 @@ type WorkspacePodOptions struct {
 	ImagePullSecrets              []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
 }
 
+// BrowserPolicy restricts where the desktop's browser may go.
+//
+// Enforced by Chromium's own administrator policy rather than by the network,
+// because the rules people actually want are about domains and Kubernetes
+// NetworkPolicy only understands addresses. The browser shows its own "blocked
+// by your administrator" page, so a refusal is legible instead of looking like
+// the site is down.
+type BrowserPolicy struct {
+	// AllowedURLs are permitted even when a blocklist entry would otherwise
+	// cover them, which is what makes "block everything, allow these" work.
+	AllowedURLs []string `json:"allowedURLs,omitempty"`
+	// BlockedURLs are refused. "*" blocks everything not on the allowlist.
+	BlockedURLs []string `json:"blockedURLs,omitempty"`
+}
+
 type WorkspaceAdoption struct {
 	Mode                 string `json:"mode,omitempty"`
 	SourceDeploymentName string `json:"sourceDeploymentName,omitempty"`
@@ -160,18 +175,21 @@ type WorkspaceAdoption struct {
 
 // KasmWorkspaceSpec defines the desired state of KasmWorkspace
 type KasmWorkspaceSpec struct {
-	DisplayName  string              `json:"displayName,omitempty"`
-	Image        ImageSpec           `json:"image"`
-	TemplateRef  string              `json:"templateRef,omitempty"`
-	DesiredState DesiredState        `json:"desiredState,omitempty"`
-	Resources    WorkspaceResources  `json:"resources,omitempty,omitzero"`
-	Storage      WorkspaceStorage    `json:"storage,omitempty,omitzero"`
-	Access       WorkspaceAccess     `json:"access,omitempty"`
-	HealthMode   HealthMode          `json:"healthMode,omitempty"`
-	Env          []corev1.EnvVar     `json:"env,omitempty"`
-	Scheduling   WorkspaceScheduling `json:"scheduling,omitempty"`
-	PodOptions   WorkspacePodOptions `json:"podOptions,omitempty"`
-	Adoption     *WorkspaceAdoption  `json:"adoption,omitempty"`
+	DisplayName  string             `json:"displayName,omitempty"`
+	Image        ImageSpec          `json:"image"`
+	TemplateRef  string             `json:"templateRef,omitempty"`
+	DesiredState DesiredState       `json:"desiredState,omitempty"`
+	Resources    WorkspaceResources `json:"resources,omitempty,omitzero"`
+	Storage      WorkspaceStorage   `json:"storage,omitempty,omitzero"`
+	Access       WorkspaceAccess    `json:"access,omitempty"`
+	HealthMode   HealthMode         `json:"healthMode,omitempty"`
+	// BrowserPolicy limits which sites this desktop's browser can open. Nil
+	// leaves the browser unrestricted.
+	BrowserPolicy *BrowserPolicy      `json:"browserPolicy,omitempty"`
+	Env           []corev1.EnvVar     `json:"env,omitempty"`
+	Scheduling    WorkspaceScheduling `json:"scheduling,omitempty"`
+	PodOptions    WorkspacePodOptions `json:"podOptions,omitempty"`
+	Adoption      *WorkspaceAdoption  `json:"adoption,omitempty"`
 }
 
 // KasmWorkspaceStatus defines the observed state of KasmWorkspace.
