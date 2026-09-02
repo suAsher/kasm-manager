@@ -15,6 +15,15 @@ const server = setupServer(
   http.get('/api/auth/csrf', () =>
     HttpResponse.json({ success: true, data: { token: 'csrf-token' } }),
   ),
+  http.get('/api/cluster/node-alerts', () =>
+    HttpResponse.json({ success: true, data: [] }),
+  ),
+  http.get('/api/namespaces', () =>
+    HttpResponse.json({
+      success: true,
+      data: [{ name: 'default' }, { name: 'team-a' }, { name: 'team-b' }],
+    }),
+  ),
 )
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -85,7 +94,9 @@ it('renders workspace fields and reflects filters in the API query', async () =>
 
   expect(await screen.findByRole('heading', { name: '工作区' })).toBeVisible()
   expect(await screen.findByRole('link', { name: /browser-1/ })).toBeVisible()
-  expect(screen.getByText('team-a')).toBeVisible()
+  expect(
+    within(screen.getByRole('row', { name: /browser-1/ })).getByText('team-a'),
+  ).toBeVisible()
   expect(screen.getAllByText('Running').length).toBeGreaterThan(0)
   expect(screen.getByText('kasmweb/chromium:1.16.0')).toBeVisible()
   // The raw /desktop/ address must not be offered for copying. It only opens
@@ -122,7 +133,7 @@ it('renders workspace fields and reflects filters in the API query', async () =>
   await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '删除' }))
   await waitFor(() => expect(deletedTargets).toEqual(['team-b/browser-stopped']))
 
-  await userEvent.type(screen.getByLabelText('命名空间'), 'team-a')
+  await userEvent.selectOptions(screen.getByLabelText('命名空间'), 'team-a')
   await userEvent.selectOptions(screen.getByLabelText('阶段'), 'Running')
   await userEvent.click(screen.getByLabelText('仅 GPU'))
 
@@ -533,4 +544,35 @@ it('says how long each free desktop has been sitting there, and narrows to the s
   expect(screen.getByRole('link', { name: /long-idle/ })).toBeVisible()
   expect(screen.queryByRole('link', { name: /never-opened/ })).not.toBeInTheDocument()
   expect(screen.queryByRole('link', { name: /just-left/ })).not.toBeInTheDocument()
+})
+
+it('offers the cluster\'s namespaces as a list instead of a name to be typed', async () => {
+  // Arrange: with several teams in play, "type the namespace exactly right" is
+  // not a filter — a typo silently shows an empty table.
+  server.use(
+    http.get('/api/workspaces', () =>
+      HttpResponse.json({
+        success: true,
+        data: [
+          {
+            accessType: 'Portal',
+            image: 'img',
+            name: 'browser-1',
+            namespace: 'team-a',
+            phase: 'Running',
+          },
+        ],
+      }),
+    ),
+  )
+  renderApp('/workspaces')
+  expect(await screen.findByRole('link', { name: /browser-1/ })).toBeVisible()
+
+  // Act & Assert
+  const picker = screen.getByLabelText('命名空间')
+  expect(picker.tagName).toBe('SELECT')
+  expect(within(picker).getByRole('option', { name: '全部' })).toBeInTheDocument()
+  for (const name of ['default', 'team-a', 'team-b']) {
+    expect(within(picker).getByRole('option', { name })).toBeInTheDocument()
+  }
 })

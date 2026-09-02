@@ -11,6 +11,7 @@ import {
   createAccessLinks,
   createOperatorLink,
   deleteWorkspace,
+  listNamespaces,
   getWorkspaceCredentials,
   listWorkspaces,
   type WorkspaceAction,
@@ -108,6 +109,22 @@ function describeIdle(workspace: WorkspaceSummary): string {
   return `闲置 ${Math.floor(hours / 24)} 天`
 }
 
+/**
+ * The namespaces offered by the filter.
+ *
+ * Keeps whatever is already selected even when the cluster listing does not
+ * include it — a bookmarked URL naming a namespace that has since been removed
+ * should show an empty list under that name, not silently switch to showing
+ * everything.
+ */
+function namespaceChoices(available: string[] | undefined, selected?: string): string[] {
+  const names = [...(available ?? [])].sort()
+  if (selected && !names.includes(selected)) {
+    return [selected, ...names]
+  }
+  return names
+}
+
 /** Phases that settle on their own and need no accelerated polling. */
 const SETTLED_PHASES: ReadonlySet<string> = new Set(['Failed', 'Running', 'Stopped'])
 
@@ -145,6 +162,19 @@ export function WorkspacesPage() {
     // table blanks on every poll.
     placeholderData: (previous) => previous,
   })
+  // The namespaces come from the cluster rather than from the rows on screen:
+  // filtering to a namespace whose desktops are all stopped has to stay
+  // possible, and that namespace appears in no row.
+  const namespacesQuery = useQuery({
+    queryFn: listNamespaces,
+    queryKey: ['namespaces'],
+    retry: false,
+    staleTime: 60_000,
+  })
+  const namespaceOptions = namespaceChoices(
+    namespacesQuery.data?.map((namespace) => namespace.name),
+    filters.namespace,
+  )
   const allWorkspaces = query.data ?? []
   const inUseCount = allWorkspaces.filter((workspace) => workspace.session?.active).length
   // Occupancy is not part of the API's filter set — it comes from the session
@@ -376,10 +406,17 @@ export function WorkspacesPage() {
       <div className="filter-bar">
         <label>
           命名空间
-          <input
+          <select
             onChange={(event) => updateFilter('namespace', event.target.value)}
             value={filters.namespace ?? ''}
-          />
+          >
+            <option value="">全部</option>
+            {namespaceOptions.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
         </label>
         <label>
           阶段
