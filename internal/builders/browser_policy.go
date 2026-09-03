@@ -16,10 +16,18 @@ const (
 	// The image already ships two files here — one of them blocks file:// — so
 	// this is a mechanism the desktop depends on rather than one being invented.
 	browserPolicyDirectory = "/etc/chromium/policies/managed"
-	// browserPolicyFileName is deliberately distinct from the files the image
-	// ships. Chromium merges every file in the directory, so landing beside them
-	// adds rules instead of replacing the ones that came with the image.
-	browserPolicyFileName = "kasm-manager.json"
+	// browserPolicyFileName sorts after every file the image ships, and that is
+	// the whole point of the name.
+	//
+	// Chromium reads the directory in alphabetical order and lets later files
+	// overwrite earlier ones for the same policy. Named "kasm-manager.json" this
+	// landed before the image's "urlblocklist.json", whose URLBlocklist of
+	// ["file://*"] then replaced our ["*"] wholesale — the desktops looked
+	// configured, the file was on disk, and every site still opened.
+	//
+	// Ours therefore has to win, which also means it must carry the file://
+	// restriction the image's file would otherwise provide. "*" covers it.
+	browserPolicyFileName = "zz-kasm-manager.json"
 	browserPolicyKey      = "policy.json"
 	browserPolicyVolume   = "browser-policy"
 	// BrowserPolicyChecksumAnnotation rolls the desktop when the policy changes.

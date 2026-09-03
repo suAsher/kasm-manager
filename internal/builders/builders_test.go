@@ -409,8 +409,19 @@ func TestBrowserPolicyLandsBesideTheImagesOwnPolicies(t *testing.T) {
 	if mount.SubPath == "" {
 		t.Fatal("mounted without subPath, which would hide the image's own policy files")
 	}
-	if mount.MountPath != "/etc/chromium/policies/managed/kasm-manager.json" {
+	// The name has to sort after every policy file the image ships: Chromium
+	// reads the directory alphabetically and the last file to mention a policy
+	// wins. Landing before the image's "urlblocklist.json" silently discarded
+	// our blocklist while leaving the file on disk looking correct.
+	if mount.MountPath != "/etc/chromium/policies/managed/zz-kasm-manager.json" {
 		t.Fatalf("mountPath = %q", mount.MountPath)
+	}
+	shipped := []string{"default_managed_policy.json", "urlblocklist.json"}
+	ours := mount.MountPath[len("/etc/chromium/policies/managed/"):]
+	for _, other := range shipped {
+		if ours < other {
+			t.Fatalf("%q sorts before %q, so the image's policy would override ours", ours, other)
+		}
 	}
 	if !mount.ReadOnly {
 		t.Fatal("the policy is writable from inside the desktop")
