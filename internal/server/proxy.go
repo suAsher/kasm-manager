@@ -58,6 +58,20 @@ type DesktopSessionRegistry interface {
 	TTL() time.Duration
 }
 
+// stalledRenewalsBeforeRestart is how many heartbeats may pass with the viewer
+// sending and the desktop drawing nothing before the desktop is restarted.
+//
+// KasmVNC deadlocks inside its own socket plumbing every so often: the X main
+// loop parks, the screen stops changing, and everything else keeps looking
+// healthy — processes alive, port answering, liveness probe passing, pod Ready.
+// The only signal that separates it from a person reading quietly is that the
+// person is still typing while nothing comes back.
+//
+// At a third of the lease TTL per heartbeat this is about two minutes. Long
+// enough that a brief stall is not mistaken for a deadlock; short enough that
+// somebody staring at a frozen screen is not left there.
+const stalledRenewalsBeforeRestart = 4
+
 // desktopClaimTimeout bounds every registry round trip made while setting up a
 // desktop stream. It exists because an unbounded call once wedged every desktop
 // in the cluster: a cached client whose informer could not sync blocked on read
@@ -369,6 +383,31 @@ func (handler *proxyHandler) holdDesktop(
 	}, true
 }
 
+// restartStalledDesktop power-cycles a desktop that has stopped drawing.
+//
+// Restarting is a blunt remedy and it costs the person whatever they had open,
+// but it is the only one: the deadlock is inside KasmVNC and clears no other
+// way. Doing it here rather than waiting for somebody to report a black screen
+// turns a half-hour outage into about ten seconds.
+func (handler *proxyHandler) restartStalledDesktop(ctx context.Context, namespace, name string) {
+	workspaces := handler.auth.config.Workspaces
+	if workspaces == nil {
+		return
+	}
+	slog.Warn(
+		"restarting a desktop that stopped drawing while its viewer was still sending",
+		"workspace", namespace+"/"+name,
+		"afterHeartbeats", stalledRenewalsBeforeRestart,
+	)
+	restartCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), desktopClaimTimeout)
+	defer cancel()
+	if _, err := workspaces.Action(restartCtx, namespace, name, platform.ActionRequest{
+		Action: "restart",
+	}); err != nil {
+		slog.Warn("could not restart a stalled desktop", "workspace", namespace+"/"+name, "error", err)
+	}
+}
+
 // recordSessionEnd marks when this desktop was last used. Best effort: a viewer
 // leaving must not be delayed, and a lost write only means the console reports
 // an older idle mark than it should.
@@ -394,18 +433,31 @@ func (handler *proxyHandler) heartbeat(
 	go func() {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		stalled := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				fromClient, toClient := activity.movedSinceLastCheck()
+				switch {
+				case toClient:
+					stalled = 0
+				case fromClient:
+					// Input arriving with nothing drawn in reply. One round of
+					// this is unremarkable; several in a row is the deadlock.
+					stalled++
+				}
+				if stalled == stalledRenewalsBeforeRestart {
+					handler.restartStalledDesktop(ctx, namespace, name)
+				}
 				renewCtx, cancelRenew := context.WithTimeout(ctx, desktopClaimTimeout)
 				renewed, err := handler.sessions.Renew(
 					renewCtx,
 					namespace,
 					name,
 					holder,
-					activity.movedSinceLastCheck(),
+					fromClient || toClient,
 				)
 				cancelRenew()
 				if err == nil && !renewed {

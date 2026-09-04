@@ -21,7 +21,7 @@ import (
 // nothing more.
 type countingResponseWriter struct {
 	http.ResponseWriter
-	bytes *atomic.Int64
+	activity *streamActivity
 }
 
 func (writer *countingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -35,7 +35,7 @@ func (writer *countingResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, err
 	if err != nil {
 		return nil, nil, err
 	}
-	return &countingConn{Conn: connection, bytes: writer.bytes}, buffered, nil
+	return &countingConn{Conn: connection, activity: writer.activity}, buffered, nil
 }
 
 // Unwrap keeps http.ResponseController working through this wrapper, which the
@@ -44,15 +44,19 @@ func (writer *countingResponseWriter) Unwrap() http.ResponseWriter {
 	return writer.ResponseWriter
 }
 
+// countingConn is the viewer's connection, so a Read carries what the person
+// sent and a Write carries what the desktop drew. Keeping the two apart is the
+// whole point: a desktop whose X loop has deadlocked still accepts input and
+// still looks busy on a combined counter, while its screen never changes again.
 type countingConn struct {
 	net.Conn
-	bytes *atomic.Int64
+	activity *streamActivity
 }
 
 func (connection *countingConn) Read(buffer []byte) (int, error) {
 	read, err := connection.Conn.Read(buffer)
 	if read > 0 {
-		connection.bytes.Add(int64(read))
+		connection.activity.fromClient.Add(int64(read))
 	}
 	return read, err
 }
@@ -60,35 +64,44 @@ func (connection *countingConn) Read(buffer []byte) (int, error) {
 func (connection *countingConn) Write(buffer []byte) (int, error) {
 	written, err := connection.Conn.Write(buffer)
 	if written > 0 {
-		connection.bytes.Add(int64(written))
+		connection.activity.toClient.Add(int64(written))
 	}
 	return written, err
 }
 
-// streamActivity reports whether a stream has carried anything since it was last
-// asked, which is the question the heartbeat needs answered.
+// streamActivity reports what has moved on a stream since it was last asked,
+// separately in each direction.
 type streamActivity struct {
-	total *atomic.Int64
-	seen  int64
+	fromClient atomic.Int64
+	toClient   atomic.Int64
+	seenFrom   int64
+	seenTo     int64
 }
 
 func newStreamActivity() *streamActivity {
-	return &streamActivity{total: &atomic.Int64{}}
+	return &streamActivity{}
 }
 
 func (activity *streamActivity) wrap(writer http.ResponseWriter) http.ResponseWriter {
-	return &countingResponseWriter{ResponseWriter: writer, bytes: activity.total}
+	return &countingResponseWriter{ResponseWriter: writer, activity: activity}
 }
 
-// movedSinceLastCheck consumes the counter: it reports whether bytes flowed
-// since the previous call, and resets the mark. Only the heartbeat calls it, so
-// there is a single consumer and no need to coordinate.
-func (activity *streamActivity) movedSinceLastCheck() bool {
+// movedSinceLastCheck consumes the counters: it reports what flowed since the
+// previous call and resets the marks. Only the heartbeat calls it, so there is a
+// single consumer and no need to coordinate.
+//
+// "The person is sending and the desktop is answering with nothing" is the
+// signature of a deadlocked KasmVNC — the case where a viewer sits in front of a
+// frozen screen while every other signal says the desktop is healthy.
+func (activity *streamActivity) movedSinceLastCheck() (fromClient bool, toClient bool) {
 	if activity == nil {
-		return false
+		return false, false
 	}
-	current := activity.total.Load()
-	moved := current > activity.seen
-	activity.seen = current
-	return moved
+	from := activity.fromClient.Load()
+	to := activity.toClient.Load()
+	fromClient = from > activity.seenFrom
+	toClient = to > activity.seenTo
+	activity.seenFrom = from
+	activity.seenTo = to
+	return fromClient, toClient
 }

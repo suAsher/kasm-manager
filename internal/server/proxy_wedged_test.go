@@ -242,3 +242,63 @@ func TestAnExpiredLinkCannotStartADesktop(t *testing.T) {
 		t.Fatalf("action = %q, want nothing started without a valid link", service.action.Action)
 	}
 }
+
+func TestADesktopThatStopsDrawingIsRestarted(t *testing.T) {
+	// Arrange: KasmVNC deadlocks inside its own socket plumbing every so often.
+	// The X loop parks, the screen freezes, and every other signal still says
+	// healthy — processes alive, port answering, liveness passing, pod Ready.
+	// The person keeps typing into a picture that never changes.
+	service := &fakeWorkspaceService{}
+	registry := newStubSessionRegistry()
+	// Three seconds of lease means a heartbeat every second, so the four
+	// heartbeats this takes fit in a test rather than in two minutes.
+	registry.ttl = 3 * time.Second
+	handler := &proxyHandler{
+		auth:     authHandler{config: Config{Workspaces: service}},
+		sessions: registry,
+	}
+	registry.holders["test/desk-1"] = "browser-a"
+	activity := newStreamActivity()
+
+	stop := handler.heartbeat("test", "desk-1", "browser-a", activity)
+	defer stop()
+
+	// Act: the viewer sends and sends; nothing is ever drawn back.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		activity.fromClient.Add(64)
+		if service.actionName == "desk-1" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Assert
+	if service.action.Action != "restart" {
+		t.Fatalf("action = %q, want the frozen desktop restarted", service.action.Action)
+	}
+}
+
+func TestAQuietDesktopIsLeftAlone(t *testing.T) {
+	// Arrange: somebody reading a static page sends nothing and is sent nothing.
+	// Restarting them would throw away their work to fix a problem they do not
+	// have.
+	service := &fakeWorkspaceService{}
+	registry := newStubSessionRegistry()
+	registry.ttl = 3 * time.Second
+	handler := &proxyHandler{
+		auth:     authHandler{config: Config{Workspaces: service}},
+		sessions: registry,
+	}
+	registry.holders["test/desk-1"] = "browser-a"
+
+	// Act
+	stop := handler.heartbeat("test", "desk-1", "browser-a", newStreamActivity())
+	defer stop()
+	time.Sleep(3 * time.Second)
+
+	// Assert
+	if service.action.Action != "" {
+		t.Fatalf("action = %q, want an idle desktop left alone", service.action.Action)
+	}
+}

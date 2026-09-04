@@ -46,10 +46,11 @@ func TestStreamActivityCountsBytesOnAHijackedConnection(t *testing.T) {
 	<-done
 
 	// Assert
-	if !activity.movedSinceLastCheck() {
-		t.Fatal("no traffic was observed on a connection that carried bytes")
+	_, toClient := activity.movedSinceLastCheck()
+	if !toClient {
+		t.Fatal("no outbound traffic was observed on a connection that carried bytes")
 	}
-	if activity.movedSinceLastCheck() {
+	if _, again := activity.movedSinceLastCheck(); again {
 		t.Fatal("traffic was reported twice for the same bytes")
 	}
 }
@@ -75,7 +76,37 @@ func TestStreamActivityReportsNothingOnAnIdleStream(t *testing.T) {
 	activity := newStreamActivity()
 
 	// Act & Assert
-	if activity.movedSinceLastCheck() {
+	if fromClient, toClient := activity.movedSinceLastCheck(); fromClient || toClient {
 		t.Fatal("a stream that carried nothing was reported as active")
 	}
 }
+
+func TestStreamActivityKeepsTheTwoDirectionsApart(t *testing.T) {
+	// Arrange: a deadlocked desktop still accepts input, so a combined counter
+	// says "busy" while the person watches a frozen screen. Only the direction
+	// tells them apart.
+	activity := newStreamActivity()
+	connection := &countingConn{Conn: nopConn{}, activity: activity}
+
+	// Act: the person sends, the desktop answers with nothing.
+	if _, err := connection.Read(make([]byte, 8)); err != nil {
+		t.Fatalf("Read() error = %v", err)
+	}
+
+	// Assert
+	fromClient, toClient := activity.movedSinceLastCheck()
+	if !fromClient {
+		t.Fatal("input from the viewer was not counted")
+	}
+	if toClient {
+		t.Fatal("the desktop drew nothing, but the stream was reported as drawing")
+	}
+}
+
+// nopConn is a connection that yields input and accepts output without a peer.
+type nopConn struct {
+	net.Conn
+}
+
+func (nopConn) Read(buffer []byte) (int, error)  { return len(buffer), nil }
+func (nopConn) Write(buffer []byte) (int, error) { return len(buffer), nil }

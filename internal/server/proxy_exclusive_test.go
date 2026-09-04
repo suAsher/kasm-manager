@@ -27,6 +27,7 @@ type stubSessionRegistry struct {
 	releases        int
 	forcedReleases  int
 	trafficRenewals int
+	ttl             time.Duration
 	traffic         map[string]time.Time
 	lastClientIP    string
 	failWith        error
@@ -117,7 +118,14 @@ func (registry *stubSessionRegistry) Release(
 	return nil
 }
 
-func (registry *stubSessionRegistry) TTL() time.Duration { return 90 * time.Second }
+// TTL drives the heartbeat interval. Tests that exercise the heartbeat set a
+// short one so a behaviour measured in heartbeats does not take minutes.
+func (registry *stubSessionRegistry) TTL() time.Duration {
+	if registry.ttl > 0 {
+		return registry.ttl
+	}
+	return 90 * time.Second
+}
 
 func (registry *stubSessionRegistry) List(
 	_ context.Context,
